@@ -30,15 +30,26 @@ jobs:
             foreach ($e in $errs) { Write-Host "::error file=$($_.FullName),line=$($e.Extent.StartLineNumber)::$($e.Message)"; $bad++ }
           }
           if ($bad) { exit 1 }
+          exit 0
 
       - name: PSScriptAnalyzer (errors fail the build)
         shell: pwsh
         run: |
-          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          $results = Invoke-ScriptAnalyzer -Path ./New-ADTPackage-GUI.ps1, ./Create-Shortcut.ps1 -Severity Warning, Error
-          $results += Invoke-ScriptAnalyzer -Path ./tests -Recurse -Severity Error
-          $results | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
-          if ($results | Where-Object Severity -eq 'Error') { exit 1 }
+          $ErrorActionPreference = 'Continue'
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser -ErrorAction Stop
+          $Error.Clear()
+          $results = @(Invoke-ScriptAnalyzer -Path ./New-ADTPackage-GUI.ps1 -Severity Warning, Error) +
+                     @(Invoke-ScriptAnalyzer -Path ./Create-Shortcut.ps1 -Severity Warning, Error) +
+                     @(Invoke-ScriptAnalyzer -Path ./tests -Recurse -Severity Error)
+          foreach ($r in $results) {
+            $level = if ("$($r.Severity)" -in 'Error', 'ParseError') { 'error' } else { 'warning' }
+            Write-Host "::$level file=$($r.ScriptPath),line=$($r.Line),title=$($r.RuleName)::$($r.Message)"
+          }
+          foreach ($e in $Error) { Write-Host "::warning title=PSScriptAnalyzer exception::$e" }
+          $errCount = @($results | Where-Object { "$($_.Severity)" -in 'Error', 'ParseError' }).Count
+          "### PSScriptAnalyzer`n$($results.Count) finding(s), $errCount error(s)" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          if ($errCount -gt 0) { exit 1 }
+          exit 0
 
       - name: Official PSADT module signature is intact
         shell: powershell
@@ -46,12 +57,12 @@ jobs:
           foreach ($f in 'PSAppDeployToolkit\PSAppDeployToolkit.psm1', 'Invoke-AppDeployToolkit.exe') {
             $sig = Get-AuthenticodeSignature -FilePath $f
             Write-Host "$f : $($sig.Status) ($($sig.SignerCertificate.Subject))"
-            if ($sig.Status -ne 'Valid') { exit 1 }
+            if ($sig.Status -ne 'Valid') { Write-Host "::error file=$f,title=Signature::$f signature is $($sig.Status): $($sig.StatusMessage)"; exit 1 }
           }
+          exit 0
 
   unit:
     name: Unit tests (${{ matrix.shell }})
-    needs: lint
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -75,7 +86,6 @@ jobs:
 
   integration:
     name: Integration (${{ matrix.scenario }})
-    needs: unit
     runs-on: windows-latest
     strategy:
       fail-fast: false

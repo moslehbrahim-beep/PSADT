@@ -24,6 +24,11 @@ param
 )
 
 $ErrorActionPreference = 'Stop'
+trap
+{
+    Write-Host "::error title=Integration ($Scenario) crashed::$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))"
+    exit 1
+}
 Add-Type -AssemblyName System.Windows.Forms
 . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
 
@@ -31,7 +36,7 @@ $script:failures = 0
 function Assert-True([bool]$Condition, [string]$Message)
 {
     if ($Condition) { Write-Host "  [PASS] $Message" -ForegroundColor Green }
-    else { Write-Host "  [FAIL] $Message" -ForegroundColor Red; $script:failures++ }
+    else { Write-Host "  [FAIL] $Message" -ForegroundColor Red; Write-Host "::error title=Integration ($Scenario)::$Message"; $script:failures++ }
 }
 
 function Invoke-Package([string]$Type)
@@ -122,6 +127,14 @@ Assert-True (-not (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) '7z.exe removed'
 Assert-True (-not (Test-Detection)) 'Not detected after uninstall'
 
 Write-Host ''
-if ($script:failures -gt 0) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
+if ($script:failures -gt 0)
+{
+    Get-ChildItem $logDir -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+        Write-Host "---- $($_.Name) (last 40 lines) ----"
+        Get-Content $_.FullName -Tail 40 | ForEach-Object { Write-Host $_ }
+    }
+    Write-Host "$script:failures check(s) failed." -ForegroundColor Red
+    exit 1
+}
 Write-Host 'All integration checks passed.' -ForegroundColor Green
 exit 0

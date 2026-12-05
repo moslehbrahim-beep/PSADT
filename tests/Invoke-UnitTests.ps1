@@ -21,8 +21,24 @@ Import-Module Pester -MinimumVersion 5.5.0
 
 $cfg = New-PesterConfiguration
 $cfg.Run.Path = $PSScriptRoot
-$cfg.Run.Exit = $true
+$cfg.Run.PassThru = $true
 $cfg.Output.Verbosity = 'Detailed'
 $cfg.TestResult.Enabled = $true
 $cfg.TestResult.OutputPath = $ResultPath
-Invoke-Pester -Configuration $cfg
+$result = Invoke-Pester -Configuration $cfg
+
+# Report failures as GitHub annotations (visible on the run page without signing in)
+foreach ($t in $result.Failed)
+{
+    $msg = ($t.ErrorRecord | Select-Object -First 1).Exception.Message -replace '[\r\n]+', ' '
+    Write-Host "::error title=Unit test failed ($($PSVersionTable.PSEdition))::$($t.ExpandedPath) -> $msg"
+}
+foreach ($c in $result.Containers | Where-Object Result -eq 'Failed')
+{
+    $msg = ($c.ErrorRecord | Select-Object -First 1).Exception.Message -replace '[\r\n]+', ' '
+    if ($msg) { Write-Host "::error title=Test file failed to load ($($PSVersionTable.PSEdition))::$msg" }
+}
+$summary = "### Unit tests ($($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion))`n$($result.PassedCount) passed, $($result.FailedCount) failed, $($result.SkippedCount) skipped"
+if ($env:GITHUB_STEP_SUMMARY) { $summary | Out-File $env:GITHUB_STEP_SUMMARY -Append }
+if ($result.FailedCount -gt 0 -or $result.Result -ne 'Passed') { exit 1 }
+exit 0
