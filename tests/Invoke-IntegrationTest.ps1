@@ -1,0 +1,127 @@
+﻿<#
+.SYNOPSIS
+    End-to-end test on a real Windows machine (GitHub Actions windows-latest runner, elevated).
+
+.DESCRIPTION
+    Uses the real Packaging Console code (headless, mocked controls) to build a package for 7-Zip, then:
+      1. installs it with Invoke-AppDeployToolkit.exe (silent)          -> exit code 0/3010
+      2. runs the generated Intune detection script                    -> "Detected"
+      3. installs again                                                -> skipped ("already installed")
+      4. uninstalls                                                    -> exit code 0/3010
+      5. runs the detection script again                               -> nothing detected
+    Scenario Msi: MSI install, Product Code detection + uninstall (values read from the MSI).
+    Scenario Exe: EXE install /S, "Programs list" detection, uninstall by name with /S.
+
+.EXAMPLE
+    .\tests\Invoke-IntegrationTest.ps1 -Scenario Msi -InstallerPath C:\temp\7z2409-x64.msi
+#>
+[CmdletBinding()]
+param
+(
+    [Parameter(Mandatory)][ValidateSet('Msi', 'Exe')][string]$Scenario,
+    [Parameter(Mandatory)][string]$InstallerPath,
+    [string]$WorkDir = (Join-Path $env:RUNNER_TEMP "psadt-it-$Scenario")
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+. (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
+
+$script:failures = 0
+function Assert-True([bool]$Condition, [string]$Message)
+{
+    if ($Condition) { Write-Host "  [PASS] $Message" -ForegroundColor Green }
+    else { Write-Host "  [FAIL] $Message" -ForegroundColor Red; $script:failures++ }
+}
+
+function Invoke-Package([string]$Type)
+{
+    $exe = Join-Path $script:srcFolder 'Invoke-AppDeployToolkit.exe'
+    Write-Host "`n>> $exe -DeploymentType $Type -DeployMode Silent"
+    $p = Start-Process -FilePath $exe -ArgumentList "-DeploymentType $Type -DeployMode Silent" -Wait -PassThru
+    Write-Host "   exit code: $($p.ExitCode)"
+    return $p.ExitCode
+}
+
+function Test-Detection
+{
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:intuneFolder 'Detect-Application.ps1')
+    return (($out -join '') -match 'Detected')
+}
+
+# ---------------------------------------------------------------- prepare
+if (Test-Path $WorkDir) { Remove-Item $WorkDir -Recurse -Force }
+$srcDir = New-Item -ItemType Directory -Path (Join-Path $WorkDir 'installer') -Force
+Copy-Item -LiteralPath $InstallerPath -Destination $srcDir
+$fileName = Split-Path -Path $InstallerPath -Leaf
+$logDir = Join-Path $env:SystemRoot 'Logs\Software'
+if (Test-Path $logDir) { Get-ChildItem $logDir -Filter '*.log' | Remove-Item -Force }
+
+Reset-MockControls
+$chkOpen.Checked = $false
+$chkIntuneWin.Checked = Test-Path -LiteralPath $IntuneWinUtil
+$chkIntuneWin.Enabled = $chkIntuneWin.Checked
+$txtSource.Text = $srcDir.FullName
+$txtOutput.Text = Join-Path $WorkDir 'out'
+$txtProcs.Text = '7zFM'
+$cmbInstFile.Text = $fileName
+$chkDefer.Checked = $false
+
+if ($Scenario -eq 'Msi')
+{
+    Select-Radio 'rbInstMsi'
+    $props = Get-MsiProperties -Path (Join-Path $srcDir $fileName)       # same code as the "Read MSI info" button
+    Write-Host "MSI properties: $($props | Out-String)"
+    Assert-True ([bool]$props.ProductCode) 'Read MSI info returns a Product Code'
+    $txtVendor.Text = 'IgorPavlov'; $txtAppName.Text = $props.ProductName; $txtVersion.Text = $props.ProductVersion
+    Select-Radio 'rbDetMsi'; $txtDet1.Text = $props.ProductCode
+    Select-Radio 'rbUnMsi'; $cmbUn1.Text = $props.ProductCode
+}
+else
+{
+    Select-Radio 'rbInstExe'; $txtInstArgs.Text = '/S'
+    $txtVendor.Text = 'IgorPavlov'; $txtAppName.Text = '7-Zip'; $txtVersion.Text = '24.09'
+    Select-Radio 'rbDetName'; $txtDet1.Text = '7-Zip*'; $txtDet2.Text = '24.09'
+    Select-Radio 'rbUnName'; $cmbUn1.Text = '7-Zip'; $txtUn2.Text = '/S'
+}
+
+# ---------------------------------------------------------------- build (real console code)
+Write-Host "`n== Build package ($Scenario)"
+Invoke-CreatePackage
+Write-Host (Get-MockLog)
+$pkgName = Get-PackageName
+$script:srcFolder = Join-Path $txtOutput.Text "$pkgName\Source"
+$script:intuneFolder = Join-Path $txtOutput.Text "$pkgName\Intune"
+Assert-True ((Get-MockLog) -match 'DONE') 'Package created'
+Assert-True ((Get-MockLog) -notmatch 'ERROR|WARNING') 'No error or warning while building'
+Assert-True (Test-Path (Join-Path $script:srcFolder "Files\$fileName")) 'Installer copied to Source\Files'
+Assert-True (-not (Test-Path (Join-Path $script:srcFolder 'tests'))) 'Repository tooling not copied into the package'
+Assert-True (Test-Path (Join-Path $script:intuneFolder 'Detect-Application.ps1')) 'Detection script written'
+if ($chkIntuneWin.Checked) { Assert-True (Test-Path (Join-Path $script:intuneFolder "$pkgName.intunewin")) '.intunewin built' }
+
+Assert-True (-not (Test-Detection)) 'Not detected before install'
+
+# ---------------------------------------------------------------- install / detect / reinstall / uninstall
+Write-Host "`n== Install"
+$code = Invoke-Package 'Install'
+Assert-True ($code -in 0, 3010) "Install exit code $code"
+Assert-True (Test-Path "$env:ProgramFiles\7-Zip\7z.exe") '7z.exe present'
+Assert-True (Test-Detection) 'Detection script reports Detected'
+
+Write-Host "`n== Install again (must be skipped)"
+$code = Invoke-Package 'Install'
+Assert-True ($code -eq 0) "Second install exit code $code"
+$skipped = Get-ChildItem $logDir -Filter '*.log' -ErrorAction SilentlyContinue | Select-String -SimpleMatch 'is already installed - nothing to do'
+Assert-True ([bool]$skipped) 'Second install was skipped by the Pre-Install check'
+
+Write-Host "`n== Uninstall"
+$code = Invoke-Package 'Uninstall'
+Assert-True ($code -in 0, 3010) "Uninstall exit code $code"
+Start-Sleep -Seconds 3
+Assert-True (-not (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) '7z.exe removed'
+Assert-True (-not (Test-Detection)) 'Not detected after uninstall'
+
+Write-Host ''
+if ($script:failures -gt 0) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
+Write-Host 'All integration checks passed.' -ForegroundColor Green
+exit 0

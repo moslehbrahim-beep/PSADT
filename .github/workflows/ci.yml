@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  SEVENZIP_VERSION: '2409'
+  SEVENZIP_TAG: '24.09'
+
+jobs:
+  lint:
+    name: Lint & integrity
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse every PowerShell file (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem -Recurse -Include *.ps1, *.psm1, *.psd1 | ForEach-Object {
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errs)
+            foreach ($e in $errs) { Write-Host "::error file=$($_.FullName),line=$($e.Extent.StartLineNumber)::$($e.Message)"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+
+      - name: PSScriptAnalyzer (errors fail the build)
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $results = Invoke-ScriptAnalyzer -Path ./New-ADTPackage-GUI.ps1, ./Create-Shortcut.ps1 -Severity Warning, Error
+          $results += Invoke-ScriptAnalyzer -Path ./tests -Recurse -Severity Error
+          $results | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          if ($results | Where-Object Severity -eq 'Error') { exit 1 }
+
+      - name: Official PSADT module signature is intact
+        shell: powershell
+        run: |
+          foreach ($f in 'PSAppDeployToolkit\PSAppDeployToolkit.psm1', 'Invoke-AppDeployToolkit.exe') {
+            $sig = Get-AuthenticodeSignature -FilePath $f
+            Write-Host "$f : $($sig.Status) ($($sig.SignerCertificate.Subject))"
+            if ($sig.Status -ne 'Valid') { exit 1 }
+          }
+
+  unit:
+    name: Unit tests (${{ matrix.shell }})
+    needs: lint
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Pester
+        shell: ${{ matrix.shell }}
+        run: |
+          Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck -Scope CurrentUser
+          Import-Module Pester -MinimumVersion 5.5.0
+          $cfg = New-PesterConfiguration
+          $cfg.Run.Path = './tests'
+          $cfg.Run.Exit = $true
+          $cfg.Output.Verbosity = 'Detailed'
+          $cfg.TestResult.Enabled = $true
+          $cfg.TestResult.OutputPath = "testResults-${{ matrix.shell }}.xml"
+          Invoke-Pester -Configuration $cfg
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-results-${{ matrix.shell }}
+          path: testResults-${{ matrix.shell }}.xml
+
+  integration:
+    name: Integration (${{ matrix.scenario }})
+    needs: unit
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [Msi, Exe]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download IntuneWinAppUtil (optional)
+        continue-on-error: true
+        shell: powershell
+        run: |
+          Invoke-WebRequest -UseBasicParsing -OutFile IntuneWinAppUtil.exe `
+            -Uri 'https://raw.githubusercontent.com/microsoft/Microsoft-Win32-Content-Prep-Tool/master/IntuneWinAppUtil.exe'
+
+      - name: Download 7-Zip test installer
+        id: dl
+        shell: powershell
+        run: |
+          $ext = '${{ matrix.scenario }}'.ToLower()
+          $file = "7z$env:SEVENZIP_VERSION-x64.$ext"
+          $out = Join-Path $env:RUNNER_TEMP $file
+          Invoke-WebRequest -UseBasicParsing -OutFile $out -Uri "https://github.com/ip7z/7zip/releases/download/$env:SEVENZIP_TAG/$file"
+          "path=$out" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build package, install, detect, uninstall
+        shell: powershell
+        run: ./tests/Invoke-IntegrationTest.ps1 -Scenario ${{ matrix.scenario }} -InstallerPath '${{ steps.dl.outputs.path }}'
+
+      - name: Collect PSADT logs and Intune files
+        if: always()
+        shell: powershell
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'evidence'
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Copy-Item "$env:SystemRoot\Logs\Software\*" $dest -Recurse -ErrorAction SilentlyContinue
+          Get-ChildItem $env:RUNNER_TEMP -Recurse -Include Detect-Application.ps1, Intune-Info.txt, Invoke-AppDeployToolkit.ps1 -ErrorAction SilentlyContinue |
+            Where-Object FullName -like '*psadt-it-*' | Copy-Item -Destination $dest -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/evidence

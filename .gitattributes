@@ -1,0 +1,16 @@
+* text=auto
+*.ps1  text eol=crlf
+*.psm1 text eol=crlf
+*.psd1 text eol=crlf
+*.md   text eol=crlf
+*.yml  text eol=lf
+*.exe  binary
+*.dll  binary
+*.png  binary
+*.cer  binary
+
+# Official PSADT files: keep bytes exactly as shipped (Authenticode signatures)
+PSAppDeployToolkit/** -text
+PSAppDeployToolkit.Extensions/** -text
+Strings/** -text
+Invoke-AppDeployToolkit.ps1 -text

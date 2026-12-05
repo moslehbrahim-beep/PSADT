@@ -1,0 +1,7 @@
+# Built packages stay local
+Packages/*
+!Packages/.gitkeep
+# Tool binaries / shortcuts / test output
+IntuneWinAppUtil.exe
+*.lnk
+testResults*.xml
