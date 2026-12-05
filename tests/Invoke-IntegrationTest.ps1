@@ -62,6 +62,27 @@ $fileName = Split-Path -Path $InstallerPath -Leaf
 $logDir = Join-Path $env:SystemRoot 'Logs\Software'
 if (Test-Path $logDir) { Get-ChildItem $logDir -Filter '*.log' | Remove-Item -Force }
 
+# The GitHub Windows image ships with 7-Zip: remove every existing copy so the test starts clean.
+function Remove-Existing7Zip
+{
+    $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    foreach ($app in @(Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -like '7-Zip*' }))
+    {
+        Write-Host "Removing pre-installed $($app.DisplayName) ($($app.PSChildName))"
+        if ($app.PSObject.Properties['WindowsInstaller'] -and $app.WindowsInstaller -eq 1)
+        {
+            Start-Process msiexec.exe -ArgumentList "/x $($app.PSChildName) /qn /norestart" -Wait
+        }
+        elseif ($app.PSObject.Properties['UninstallString'])
+        {
+            $exe = ($app.UninstallString -replace '^"([^"]+)".*$', '$1')
+            if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '/S' -Wait }
+        }
+    }
+    for ($i = 0; $i -lt 30 -and (Test-Path "$env:ProgramFiles\7-Zip\7z.exe"); $i++) { Start-Sleep -Seconds 2 }
+}
+Remove-Existing7Zip
+
 Reset-MockControls
 $chkOpen.Checked = $false
 $chkIntuneWin.Checked = Test-Path -LiteralPath $IntuneWinUtil

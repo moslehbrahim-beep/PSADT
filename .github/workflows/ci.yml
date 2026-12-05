@@ -78,7 +78,7 @@ jobs:
           & ${{ matrix.shell }}.exe -NoProfile -ExecutionPolicy Bypass -File ./tests/Invoke-UnitTests.ps1 -ResultPath "testResults-${{ matrix.shell }}.xml"
           exit $LASTEXITCODE
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: unit-results-${{ matrix.shell }}
@@ -125,7 +125,7 @@ jobs:
           Get-ChildItem $env:RUNNER_TEMP -Recurse -Include Detect-Application.ps1, Intune-Info.txt, Invoke-AppDeployToolkit.ps1 -ErrorAction SilentlyContinue |
             Where-Object FullName -like '*psadt-it-*' | Copy-Item -Destination $dest -ErrorAction SilentlyContinue
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: integration-${{ matrix.scenario }}

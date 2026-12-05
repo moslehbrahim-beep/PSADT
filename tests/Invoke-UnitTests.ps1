@@ -27,16 +27,19 @@ $cfg.TestResult.Enabled = $true
 $cfg.TestResult.OutputPath = $ResultPath
 $result = Invoke-Pester -Configuration $cfg
 
-# Report failures as GitHub annotations (visible on the run page without signing in)
-foreach ($t in $result.Failed)
+# Report failures as GitHub annotations (visible on the run page without signing in).
+# The error text goes into the TITLE, because the run page collapses annotation bodies.
+$edition = $PSVersionTable.PSEdition
+$failures = @()
+foreach ($c in $result.Containers) { foreach ($er in @($c.ErrorRecord)) { if ($er) { $failures += [pscustomobject]@{ Test = "[file] $($c.Item)"; Error = "$($er.Exception.Message) @ $($er.InvocationInfo.ScriptName):$($er.InvocationInfo.ScriptLineNumber)" } } } }
+foreach ($b in $result.Failed) { $er = @($b.ErrorRecord)[0]; $failures += [pscustomobject]@{ Test = $b.ExpandedPath; Error = "$($er.Exception.Message) @ $($er.InvocationInfo.ScriptName):$($er.InvocationInfo.ScriptLineNumber)" } }
+foreach ($g in ($failures | Group-Object Error))
 {
-    $msg = ($t.ErrorRecord | Select-Object -First 1).Exception.Message -replace '[\r\n]+', ' '
-    Write-Host "::error title=Unit test failed ($($PSVersionTable.PSEdition))::$($t.ExpandedPath) -> $msg"
-}
-foreach ($c in $result.Containers | Where-Object Result -eq 'Failed')
-{
-    $msg = ($c.ErrorRecord | Select-Object -First 1).Exception.Message -replace '[\r\n]+', ' '
-    if ($msg) { Write-Host "::error title=Test file failed to load ($($PSVersionTable.PSEdition))::$msg" }
+    $text = ($g.Name -replace '[\r\n]+', ' | ' -replace '::', ': ')
+    if ($text.Length -gt 230) { $text = $text.Substring(0, 230) + '...' }
+    $tests = ($g.Group.Test | Select-Object -First 5) -join '; '
+    Write-Host "::error title=[$edition] $($g.Count) failure(s): $($text -replace ',', ' ')::$tests"
+    Write-Host "$($g.Count) x $($g.Name)`n    $tests"
 }
 $summary = "### Unit tests ($($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion))`n$($result.PassedCount) passed, $($result.FailedCount) failed, $($result.SkippedCount) skipped"
 if ($env:GITHUB_STEP_SUMMARY) { $summary | Out-File $env:GITHUB_STEP_SUMMARY -Append }
