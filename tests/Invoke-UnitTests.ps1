@@ -11,7 +11,11 @@ $ErrorActionPreference = 'Stop'
 Write-Host "PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
 if (-not (Get-Module -ListAvailable Pester | Where-Object Version -ge '5.5.0'))
 {
-    Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck -Scope CurrentUser
+    # Non-interactive bootstrap (Windows PowerShell 5.1 would otherwise prompt for NuGet / untrusted repo)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue)) { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null }
+    Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+    Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck -Scope CurrentUser -AllowClobber
 }
 Import-Module Pester -MinimumVersion 5.5.0
 
