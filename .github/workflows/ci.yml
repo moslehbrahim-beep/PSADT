@@ -58,17 +58,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run Pester
-        shell: ${{ matrix.shell }}
+        shell: pwsh
+        # 'shell:' cannot use the matrix, so the matrix picks the executable instead
         run: |
-          Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck -Scope CurrentUser
-          Import-Module Pester -MinimumVersion 5.5.0
-          $cfg = New-PesterConfiguration
-          $cfg.Run.Path = './tests'
-          $cfg.Run.Exit = $true
-          $cfg.Output.Verbosity = 'Detailed'
-          $cfg.TestResult.Enabled = $true
-          $cfg.TestResult.OutputPath = "testResults-${{ matrix.shell }}.xml"
-          Invoke-Pester -Configuration $cfg
+          & ${{ matrix.shell }}.exe -NoProfile -ExecutionPolicy Bypass -File ./tests/Invoke-UnitTests.ps1 -ResultPath "testResults-${{ matrix.shell }}.xml"
+          exit $LASTEXITCODE
 
       - uses: actions/upload-artifact@v4
         if: always()
