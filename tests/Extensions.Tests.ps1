@@ -34,7 +34,10 @@ Describe 'APT extensions' -Skip:$notWindows {
         It 'registers the PreClose callback exactly once, even after a re-import' {
             Import-Module (Join-Path $repoRoot 'PSAppDeployToolkit.Extensions\PSAppDeployToolkit.Extensions.psd1') -Force
             InModuleScope $ext -Parameters @{ k = $testKey } { param($k) $Script:APTConfig.MarkerKey = $k }
-            @(Get-ADTModuleCallback -Hookpoint PreClose | Where-Object Name -eq 'Write-APTDeploymentResult') | Should -HaveCount 1
+            # Get-ADTModuleCallback returns the list as one object: enumerate it with foreach.
+            $found = @(foreach ($cb in (Get-ADTModuleCallback -Hookpoint PreClose)) { if ($cb.Name -eq 'Write-APTDeploymentResult') { $cb } })
+            $found | Should -HaveCount 1
+            $found[0].Module.Name | Should -Be $ext
         }
     }
 

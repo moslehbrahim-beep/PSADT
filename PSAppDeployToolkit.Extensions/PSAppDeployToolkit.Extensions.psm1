@@ -564,9 +564,12 @@ function Test-APTVersionAtLeast
 Set-Alias -Name 'APT-RunCustomDetection' -Value 'Invoke-APTCustomDetection'
 Set-Alias -Name 'APT-CloseProcesses' -Value 'Close-APTProcess'
 
-# Record every deployment's result (once per process, even if the module is imported again).
-if ($Script:APTConfig.AutoMarker -and !(Get-ADTModuleCallback -Hookpoint PreClose | Where-Object { $_.Name -eq 'Write-APTDeploymentResult' }))
+# Record every deployment's result. Get-ADTModuleCallback returns the list as ONE object, so walk it with
+# foreach; a callback left by an earlier import of this module is replaced, never duplicated.
+if ($Script:APTConfig.AutoMarker)
 {
+    $staleCallbacks = foreach ($cb in (Get-ADTModuleCallback -Hookpoint PreClose)) { if ($cb.Name -eq 'Write-APTDeploymentResult') { $cb } }
+    if ($staleCallbacks) { Remove-ADTModuleCallback -Hookpoint PreClose -Callback $staleCallbacks }
     Add-ADTModuleCallback -Hookpoint PreClose -Callback (Get-Command -Name 'Write-APTDeploymentResult')
 }
 
