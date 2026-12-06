@@ -133,6 +133,16 @@ Assert-True (Test-Path (Join-Path $script:srcFolder "Files\$fileName")) 'Install
 Assert-True (-not (Test-Path (Join-Path $script:srcFolder 'tests'))) 'Repository tooling not copied into the package'
 Assert-True (-not (Test-Path (Join-Path $script:srcFolder 'PackagerStudio'))) 'Packager Studio not copied into the package'
 Assert-True (Test-Path (Join-Path $script:intuneFolder 'Detect-Application.ps1')) 'Detection script written'
+Assert-True (Test-Path (Join-Path $txtOutput.Text "$pkgName\Package.json")) 'Package.json written for Packager Studio'
+
+# Packager Studio quality check and review sheet on the real package
+Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'PackagerStudio\PackagerStudio.Core.psm1') -Force
+$qa = Test-PKSPackage -Path (Join-Path $txtOutput.Text $pkgName)
+Write-Host ($qa | Format-Table Check, Status, Detail -AutoSize -Wrap | Out-String -Width 200)
+$qaFails = @($qa | Where-Object Status -EQ 'Fail')
+Assert-True ($qaFails.Count -eq 0) "Quality check has no blocking issue $(($qaFails | ForEach-Object { "[$($_.Check): $($_.Detail)]" }) -join ' ')"
+$sheet = New-PKSReviewSheet -Path (Join-Path $txtOutput.Text $pkgName) -Results $qa
+Assert-True ((Test-Path $sheet) -and ((Get-Content $sheet -Raw) -match 'Ready')) 'Review sheet created'
 if ($chkIntuneWin.Checked) { Assert-True (Test-Path (Join-Path $script:intuneFolder "$pkgName.intunewin")) '.intunewin built' }
 
 Assert-True (-not (Test-Detection)) 'Not detected before install'

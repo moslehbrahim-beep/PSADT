@@ -202,6 +202,7 @@ Folded: >-
             $spec.DetectionValue | Should -Be '{23170F69-40C1-2702-2409-000001000000}'
             $spec.UninstallType | Should -Be 'MSI'
             $spec.Context | Should -Be 'System'
+            $spec.WinGetId | Should -Be $m7.Id
         }
         It 'builds a package spec for an EXE (switches, name detection, uninstall switches)' {
             $a = Get-PKSPackagingAdvice -Manifest $m7 -Architecture arm64
@@ -331,6 +332,124 @@ Folded: >-
             $p.System | Should -Match 'PSADT'
             $p.System | Should -Match 'Start Menu shortcuts only'
         }
+    }
+}
+
+Describe 'Package check, sandbox test and update watcher' {
+    BeforeAll {
+        $repoRoot = Split-Path -Path $PSScriptRoot -Parent
+        Import-Module (Join-Path $repoRoot 'PackagerStudio/PackagerStudio.Core.psm1') -Force
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('pks-qa-' + [guid]::NewGuid().ToString('N'))
+        $packages = Join-Path $tmp 'Packages'
+        function New-TestPackage([string]$Name = 'IgorPavlov_7-Zip_26.06_x64_FR_R1', [string]$Version = '26.06', [string]$Uninstall = "Start-ADTMsiProcess -Action Uninstall -ProductCode '{23170F69-40C1-2702-2606-000001000000}'", [string]$WinGetId = '7zip.7zip', [switch]$NoInstaller, [string]$Extra = '', [string]$Vendor = 'Igor Pavlov', [string]$App = '7-Zip')
+        {
+            $pkg = Join-Path $packages $Name
+            $src = Join-Path $pkg 'Source'
+            foreach ($d in 'Files', 'PSAppDeployToolkit', 'Config') { New-Item -ItemType Directory -Path (Join-Path $src $d) -Force | Out-Null }
+            New-Item -ItemType Directory -Path (Join-Path $pkg 'Intune') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $src 'Invoke-AppDeployToolkit.exe') -Value 'x'
+            Set-Content -LiteralPath (Join-Path (Join-Path $src 'Config') 'config.psd1') -Value '@{}'
+            if (-not $NoInstaller) { Set-Content -LiteralPath (Join-Path (Join-Path $src 'Files') '7z2606-x64.msi') -Value 'x' }
+            $script = @"
+`$adtSession = @{
+    AppVendor = '$Vendor'
+    AppName = '$App'
+    AppVersion = '$Version'
+    AppArch = 'x64'
+    AppLang = 'FR'
+    AppSuccessExitCodes = @(0)
+    AppRebootExitCodes = @(1641, 3010)
+    AppScriptAuthor = 'Packager'
+    RequireAdmin = `$true
+}
+function Install-ADTDeployment
+{
+    if (`$adtSession.UseDefaultMsi) { Start-ADTMsiProcess @ExecuteDefaultMSISplat }
+    Start-ADTMsiProcess -Action Install -FilePath '7z2606-x64.msi'
+    $Extra
+}
+function Uninstall-ADTDeployment
+{
+    $Uninstall
+}
+"@
+            Set-Content -LiteralPath (Join-Path $src 'Invoke-AppDeployToolkit.ps1') -Value $script
+            Set-Content -LiteralPath (Join-Path (Join-Path $pkg 'Intune') 'Detect-Application.ps1') -Value "if (Test-Path 'HKLM:\SOFTWARE') { Write-Output 'Detected' }; exit 0"
+            Set-Content -LiteralPath (Join-Path (Join-Path $pkg 'Intune') 'Intune-Info.txt') -Value 'Install command: Invoke-AppDeployToolkit.exe'
+            if ($WinGetId) { @{ PackageName = $Name; Vendor = $Vendor; AppName = $App; Version = $Version; Architecture = 'x64'; Language = 'FR'; Revision = 'R1'; Context = 'System'; WinGetId = $WinGetId } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $pkg 'Package.json') }
+            return $pkg
+        }
+    }
+    AfterAll { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    AfterEach { Remove-Item -LiteralPath $packages -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'passes a complete package with no blocking issue' {
+        $r = Test-PKSPackage -Path (New-TestPackage)
+        @($r | Where-Object Status -EQ 'Fail') | Should -HaveCount 0
+        ($r | Where-Object Check -EQ 'Install command').Detail | Should -Be "Start-ADTMsiProcess -Action Install -FilePath '7z2606-x64.msi'"
+        ($r | Where-Object Check -EQ 'Naming convention').Status | Should -Be 'Pass'
+    }
+    It 'flags a missing uninstall, a missing installer and hard-coded paths' {
+        $r = Test-PKSPackage -Path (New-TestPackage -Uninstall '# nothing yet' -NoInstaller -Extra "Copy-Item 'C:\Users\jdoe\Desktop\app.lic' 'C:\App'")
+        ($r | Where-Object Check -EQ 'Uninstall command').Status | Should -Be 'Fail'
+        ($r | Where-Object Check -EQ 'Installer files').Status | Should -Be 'Fail'
+        ($r | Where-Object Check -EQ 'Installer referenced').Status | Should -Be 'Fail'
+        ($r | Where-Object Check -EQ 'Hard-coded paths').Detail | Should -Match 'jdoe'
+    }
+    It 'warns when the folder name and the script version differ' {
+        $r = Test-PKSPackage -Path (New-TestPackage -Version '26.07')
+        ($r | Where-Object Check -EQ 'Version consistency').Status | Should -Be 'Warning'
+    }
+    It 'writes a review sheet with the verdict, commands and checks' {
+        $pkg = New-TestPackage -Uninstall '# nothing'
+        $sheet = New-PKSReviewSheet -Path $pkg -Reviewer 'Team lead'
+        Test-Path -LiteralPath $sheet | Should -BeTrue
+        $html = Get-Content -LiteralPath $sheet -Raw
+        $html | Should -Match 'NOT READY'
+        $html | Should -Match 'Start-ADTMsiProcess -Action Install'
+        $html | Should -Match 'Team lead'
+        $html | Should -Not -Match '<script'
+    }
+    It 'prepares a Windows Sandbox test (valid .wsb, runner that parses)' {
+        $pkg = New-TestPackage
+        $t = New-PKSSandboxTest -PackagePath $pkg -WorkRoot (Join-Path $tmp 'sb') -CloseWhenDone -NoNetwork
+        [xml]$wsb = Get-Content -LiteralPath $t.WsbPath -Raw
+        $wsb.Configuration.Networking | Should -Be 'Disable'
+        @($wsb.Configuration.MappedFolders.MappedFolder) | Should -HaveCount 4
+        ($wsb.Configuration.MappedFolders.MappedFolder | Where-Object SandboxFolder -EQ 'C:\Pkg\Results').ReadOnly | Should -Be 'false'
+        $wsb.Configuration.LogonCommand.Command | Should -Match 'Run-SandboxTest\.ps1'
+        $errs = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Join-Path $t.Folder 'Runner') 'Run-SandboxTest.ps1'), [ref]$null, [ref]$errs)
+        $errs | Should -HaveCount 0
+        Test-Path -LiteralPath (Join-Path (Join-Path $t.Folder 'Runner') 'close.flag') | Should -BeTrue
+    }
+    It 'reads the sandbox result into the package and the quality check' {
+        $pkg = New-TestPackage
+        $t = New-PKSSandboxTest -PackagePath $pkg -WorkRoot (Join-Path $tmp 'sb')
+        '{"Overall":"Fail","Finished":"2026-12-06 15:00","Steps":[{"Step":"Install","Ok":true},{"Step":"Detected after install","Ok":false}]}' | Set-Content -LiteralPath $t.ResultFile
+        (Read-PKSSandboxResult -ResultFile $t.ResultFile -PackagePath $pkg).Overall | Should -Be 'Fail'
+        $row = Test-PKSPackage -Path $pkg | Where-Object Check -EQ 'Sandbox test'
+        $row.Status | Should -Be 'Fail'
+        $row.Detail | Should -Match 'Detected after install: FAILED'
+    }
+    It 'lists the newest revision of each app and finds updates' {
+        New-TestPackage -Name 'IgorPavlov_7-Zip_24.09_x64_FR_R1' -Version '24.09' | Out-Null
+        New-TestPackage | Out-Null
+        New-TestPackage -Name 'Contoso_Tool_1.0_x64_FR_R1' -Version '1.0' -WinGetId '' -Vendor 'Contoso' -App 'Tool' | Out-Null
+        $inv = @(Get-PKSPackageInventory -Root $packages)
+        $inv | Should -HaveCount 2
+        $u = Get-PKSUpdateStatus -Inventory $inv -LatestProvider { param($Id) if ($Id -eq '7zip.7zip') { '26.10' } }
+        ($u | Where-Object WinGetId -EQ '7zip.7zip').Status | Should -Be 'Update available'
+        ($u | Where-Object WinGetId -EQ '7zip.7zip').Packaged | Should -Be '26.06'
+        ($u | Where-Object AppName -EQ '7-Zip' | Select-Object -First 1).Latest | Should -Be '26.10'
+        @($u | Where-Object Status -EQ 'No WinGet Id') | Should -HaveCount 1
+        (Get-PKSUpdateStatus -Inventory $inv -LatestProvider { '26.06' } | Where-Object WinGetId -EQ '7zip.7zip').Status | Should -Be 'Up to date'
+    }
+    It 'links a package built outside Studio to its WinGet Id' {
+        $pkg = New-TestPackage -Name 'Contoso_Tool_1.0_x64_FR_R1' -Version '1.0' -WinGetId '' -Vendor 'Contoso' -App 'Tool'
+        Set-PKSPackageWinGetId -Path $pkg -WinGetId 'Contoso.Tool'
+        (Get-PKSPackageInfo -Path $pkg).WinGetId | Should -Be 'Contoso.Tool'
+        (Get-PKSPackageInfo -Path $pkg).Version | Should -Be '1.0'
     }
 }
 

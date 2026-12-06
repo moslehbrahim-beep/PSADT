@@ -142,6 +142,7 @@ Describe 'Packaging Console' {
         }
         It 'fills every tab for an MSI spec' {
             Set-PrefillValues -Spec ([pscustomobject]@{
+                    WinGetId = '7zip.7zip'
                     Vendor = 'Igor Pavlov'; AppName = '7-Zip'; Version = '26.06'; Architecture = 'x64'; Context = 'System'
                     SourceFolder = $dl; InstallType = 'MSI'; InstallFile = '7z2606-x64.msi'; InstallArgs = ''
                     DetectionType = 'MSI'; DetectionValue = '{23170F69-40C1-2702-2606-000001000000}'; DetectionVersion = ''
@@ -153,6 +154,10 @@ Describe 'Packaging Console' {
             Get-DetectionCheck | Should -Match '23170F69-40C1-2702-2606-000001000000'
             (Get-ParseErrors (New-DeploymentScript)).Count | Should -Be 0
             Get-MockLog | Should -Match 'Pre-filled by Packager Studio'
+            $meta = New-PackageMetadata -PackageName (Get-PackageName)
+            $meta.WinGetId | Should -Be '7zip.7zip'
+            $meta.InstallType | Should -Be 'MSI'
+            $meta.Revision | Should -Be 'R1'
         }
         It 'fills every tab for an EXE spec in user context' {
             Set-PrefillValues -Spec ([pscustomobject]@{

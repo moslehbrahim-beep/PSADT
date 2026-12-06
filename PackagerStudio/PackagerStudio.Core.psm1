@@ -1041,6 +1041,7 @@ function New-PKSPackageSpec
 
     [pscustomobject]@{
         Source           = 'Packager Studio'
+        WinGetId         = [System.String]$Manifest.Id
         Vendor           = [System.String]$Manifest.Publisher
         AppName          = [System.String]$Manifest.Name
         Version          = [System.String]$Manifest.Version
@@ -1058,6 +1059,465 @@ function New-PKSPackageSpec
         UninstallArgs    = $(if ($hasProductCode) { '' } else { $u = Get-PKSUninstallArguments -Type $profileType; if ($u) { $u } elseif ($i.Silent) { [System.String]$i.Silent } else { '' } })
     }
 }
+
+#region ------------------------------------------------------------ Package quality check & review sheet
+function Get-PKSPackageInfo
+{
+    <#
+    .SYNOPSIS
+        Reads a package folder (Vendor_App_Version_Arch_Lang_R#): Package.json if present, else the deployment script.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Path)
+
+    $meta = $null
+    $json = Join-Path $Path 'Package.json'
+    if (Test-Path -LiteralPath $json) { try { $meta = Get-Content -LiteralPath $json -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $meta = $null } }
+    $script = Join-Path (Join-Path $Path 'Source') 'Invoke-AppDeployToolkit.ps1'
+    $text = if (Test-Path -LiteralPath $script) { [System.IO.File]::ReadAllText($script) } else { '' }
+    $read = { param($n) if ($text -match "(?m)^\s*$n\s*=\s*'([^']*)'") { $Matches[1] } else { '' } }
+    $name = Split-Path -Path $Path -Leaf
+    $parts = $name -split '_'
+    $pick = { param($m, $s) if ($meta -and $meta.PSObject.Properties[$m] -and $meta.$m) { [System.String]$meta.$m } else { $s } }
+
+    [pscustomobject]@{
+        PackageName  = $name
+        Path         = $Path
+        Vendor       = & $pick 'Vendor' (& $read 'AppVendor')
+        AppName      = & $pick 'AppName' (& $read 'AppName')
+        Version      = & $pick 'Version' (& $read 'AppVersion')
+        Architecture = & $pick 'Architecture' $(if ($parts.Count -ge 6) { $parts[-3] } else { & $read 'AppArch' })
+        Language     = & $pick 'Language' $(if ($parts.Count -ge 6) { $parts[-2] } else { & $read 'AppLang' })
+        Revision     = & $pick 'Revision' $(if ($parts.Count -ge 6) { $parts[-1] } else { '' })
+        Author       = & $pick 'Author' (& $read 'AppScriptAuthor')
+        Created      = & $pick 'Created' $(if (Test-Path -LiteralPath $script) { (Get-Item -LiteralPath $script).LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { '' })
+        Context      = & $pick 'Context' $(if ($text -match 'RequireAdmin\s*=\s*\$false') { 'User' } else { 'System' })
+        WinGetId     = & $pick 'WinGetId' ''
+        Detection    = & $pick 'Detection' ''
+        HasMetadata  = [bool]$meta
+    }
+}
+
+function Get-PKSFunctionBody
+{
+    param([System.String]$ScriptText, [System.String]$Name)
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($ScriptText, [ref]$null, [ref]$null)
+    $fn = $ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $Name }, $true)
+    if ($fn) { return $fn.Body.Extent.Text } else { return '' }
+}
+
+function Get-PKSPackageCommands
+{
+    <#
+    .SYNOPSIS
+        Install / uninstall commands written by the packager (the template's Zero-Config MSI block is ignored).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$ScriptText)
+
+    $pick = {
+        param($body)
+        @($body -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object {
+                $_ -and $_ -notmatch '^#' -and $_ -notmatch '@ExecuteDefaultMSISplat|DefaultMspFiles|Show-ADT|Write-ADTLogEntry' -and
+                $_ -match '^(Start-ADT(Msi|Msp)?Process|Uninstall-ADTApplication|Start-ADTProcessAsUser|Remove-ADTFile|Invoke-APT\w*|APT-\w+)\b'
+            })
+    }
+    [pscustomobject]@{
+        Install   = & $pick (Get-PKSFunctionBody -ScriptText $ScriptText -Name 'Install-ADTDeployment')
+        Uninstall = & $pick (Get-PKSFunctionBody -ScriptText $ScriptText -Name 'Uninstall-ADTDeployment')
+    }
+}
+
+function Test-PKSPackage
+{
+    <#
+    .SYNOPSIS
+        Quality check of a package folder before handing it over. Returns one row per check: Check, Status (Pass/Warning/Fail/Info), Detail.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Path)
+
+    $rows = New-Object System.Collections.Generic.List[object]
+    $add = { param($c, $s, $d) $rows.Add([pscustomobject]@{ Check = $c; Status = $s; Detail = $d }) }
+    $src = Join-Path $Path 'Source'
+    $files = Join-Path $src 'Files'
+    $scriptPath = Join-Path $src 'Invoke-AppDeployToolkit.ps1'
+    $detPath = Join-Path (Join-Path $Path 'Intune') 'Detect-Application.ps1'
+    $info = Get-PKSPackageInfo -Path $Path
+
+    # Structure
+    $missing = @('Invoke-AppDeployToolkit.ps1', 'Invoke-AppDeployToolkit.exe', 'PSAppDeployToolkit', 'Config\config.psd1') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $src ($_ -replace '\\', [System.IO.Path]::DirectorySeparatorChar))) }
+    if ($missing) { & $add 'Package structure' 'Fail' ("Missing in Source: " + ($missing -join ', ')) } else { & $add 'Package structure' 'Pass' 'Source contains the PSADT 4 toolkit, config and launcher.' }
+    $installerFiles = @(if (Test-Path -LiteralPath $files) { Get-ChildItem -LiteralPath $files -Recurse -File })
+    if ($installerFiles.Count -eq 0) { & $add 'Installer files' 'Fail' 'Source\Files is empty.' }
+    else
+    {
+        $mb = [math]::Round((($installerFiles | Measure-Object Length -Sum).Sum / 1MB), 1)
+        & $add 'Installer files' 'Pass' "$($installerFiles.Count) file(s), $mb MB in Source\Files."
+    }
+
+    # Naming convention
+    if ($info.PackageName -match '^[^_\s]+_[^_\s]+_[^_\s]+_(x64|x86|ARM64)_[A-Z]{2,3}_R\d+$') { & $add 'Naming convention' 'Pass' "$($info.PackageName) follows Vendor_App_Version_Arch_Lang_R#." }
+    else { & $add 'Naming convention' 'Warning' "$($info.PackageName) does not follow Vendor_App_Version_Arch_Lang_R#." }
+
+    if (-not (Test-Path -LiteralPath $scriptPath)) { return $rows }
+    $text = [System.IO.File]::ReadAllText($scriptPath)
+    $errs = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errs)
+    if ($errs.Count) { & $add 'Script syntax' 'Fail' ("Line $($errs[0].Extent.StartLineNumber): $($errs[0].Message)") } else { & $add 'Script syntax' 'Pass' 'Invoke-AppDeployToolkit.ps1 parses without errors.' }
+
+    # App identity
+    $empty = @('AppVendor', 'AppName', 'AppVersion') | Where-Object { $text -notmatch "(?m)^\s*$_\s*=\s*'[^']+'" }
+    if ($empty) { & $add 'Application details' 'Fail' ("Empty in the script: " + ($empty -join ', ')) } else { & $add 'Application details' 'Pass' "$($info.Vendor) $($info.AppName) $($info.Version)" }
+    $nameVersion = ($info.PackageName -split '_')
+    if ($nameVersion.Count -ge 6 -and $info.Version -and $nameVersion[-4] -ne $info.Version) { & $add 'Version consistency' 'Warning' "Folder says $($nameVersion[-4]), script says $($info.Version)." }
+    elseif ($info.Version) { & $add 'Version consistency' 'Pass' 'Folder name and script use the same version.' }
+    if ($text -match "(?m)^\s*AppScriptAuthor\s*=\s*'([^'<]+)'") { & $add 'Author' 'Pass' $Matches[1] } else { & $add 'Author' 'Warning' 'AppScriptAuthor is empty.' }
+
+    # Commands
+    $cmd = Get-PKSPackageCommands -ScriptText $text
+    if ($cmd.Install.Count) { & $add 'Install command' 'Pass' ($cmd.Install -join ' | ') } else { & $add 'Install command' 'Fail' 'No install command in Install-ADTDeployment.' }
+    if ($cmd.Uninstall.Count) { & $add 'Uninstall command' 'Pass' ($cmd.Uninstall -join ' | ') } else { & $add 'Uninstall command' 'Fail' 'No uninstall command in Uninstall-ADTDeployment - Intune uninstall and supersedence will not work.' }
+    foreach ($line in $cmd.Install)
+    {
+        if ($line -match "-FilePath\s+'([^']+)'" -and $Matches[1] -notmatch '^\$|:\\|^%')
+        {
+            $f = $Matches[1]
+            if (Test-Path -LiteralPath (Join-Path $files $f)) { & $add 'Installer referenced' 'Pass' "$f is in Source\Files." }
+            else { & $add 'Installer referenced' 'Fail' "$f is used by the install command but is not in Source\Files." }
+        }
+    }
+
+    # Exit codes
+    if ($text -match 'AppRebootExitCodes\s*=\s*@\(([^)]*)\)' -and $Matches[1] -match '3010') { & $add 'Return codes' 'Pass' 'Reboot codes 3010/1641 are handled.' } else { & $add 'Return codes' 'Warning' 'AppRebootExitCodes does not contain 3010.' }
+
+    # Hard-coded paths
+    $hard = [regex]::Matches($text, "(?i)[a-z]:\\Users\\(?!Public|Default)[^\\'""\s]+|\\\\[a-z0-9\-\.]+\\[a-z0-9\$\-\.]+") | ForEach-Object { $_.Value } | Select-Object -Unique
+    if ($hard) { & $add 'Hard-coded paths' 'Warning' ("Found: " + ($hard -join ', ') + ' - use $adtSession.DirFiles, $envProgramFiles or Get-ADTLoggedOnUser instead.') } else { & $add 'Hard-coded paths' 'Pass' 'No user-profile or network paths in the script.' }
+
+    # Detection
+    if (-not (Test-Path -LiteralPath $detPath)) { & $add 'Detection script' 'Fail' 'Intune\Detect-Application.ps1 is missing.' }
+    else
+    {
+        $d = [System.IO.File]::ReadAllText($detPath); $de = $null
+        [void][System.Management.Automation.Language.Parser]::ParseInput($d, [ref]$null, [ref]$de)
+        if ($de.Count) { & $add 'Detection script' 'Fail' "Syntax error: $($de[0].Message)" }
+        elseif ($d -notmatch 'Write-Output|Write-Host|\becho\b') { & $add 'Detection script' 'Fail' 'Writes nothing to STDOUT - Intune will never detect the app.' }
+        else { & $add 'Detection script' 'Pass' $(if ($info.Detection) { $info.Detection } else { 'Custom script writes to STDOUT when detected.' }) }
+    }
+    if (Test-Path -LiteralPath (Join-Path (Join-Path $Path 'Intune') 'Intune-Info.txt')) { & $add 'Intune information' 'Pass' 'Intune-Info.txt is present.' } else { & $add 'Intune information' 'Warning' 'Intune-Info.txt is missing.' }
+    $iw = @(Get-ChildItem -LiteralPath (Join-Path $Path 'Intune') -Filter '*.intunewin' -ErrorAction SilentlyContinue)
+    if ($iw.Count) { & $add '.intunewin' 'Pass' $iw[0].Name } else { & $add '.intunewin' 'Info' 'Not built yet (IntuneWinAppUtil).' }
+
+    # Signature of the installers (Windows only)
+    if (Get-Command -Name Get-AuthenticodeSignature -ErrorAction SilentlyContinue)
+    {
+        foreach ($f in $installerFiles | Where-Object { $_.Extension -in '.exe', '.msi', '.msp' } | Select-Object -First 5)
+        {
+            $sig = Get-AuthenticodeSignature -FilePath $f.FullName
+            if ($sig.Status -eq 'Valid') { & $add 'Installer signature' 'Pass' "$($f.Name): signed by $($sig.SignerCertificate.Subject -replace '^CN=([^,]+).*$', '$1')" }
+            else { & $add 'Installer signature' 'Warning' "$($f.Name): $($sig.Status) - check the source of this file." }
+        }
+    }
+
+    # Sandbox test
+    $sb = Join-Path (Join-Path $Path 'Intune') 'SandboxTest.json'
+    if (Test-Path -LiteralPath $sb)
+    {
+        $r = Get-Content -LiteralPath $sb -Raw -Encoding UTF8 | ConvertFrom-Json
+        & $add 'Sandbox test' $(if ($r.Overall -eq 'Pass') { 'Pass' } else { 'Fail' }) "$($r.Overall) on $($r.Finished) - $((@($r.Steps) | ForEach-Object { "$($_.Step): $(if ($_.Ok) { 'OK' } else { 'FAILED' })" }) -join ', ')"
+    }
+    else { & $add 'Sandbox test' 'Info' 'Not run yet - use "Test in Windows Sandbox".' }
+    return $rows
+}
+
+function ConvertTo-PKSHtml([System.String]$Text) { return [System.Net.WebUtility]::HtmlEncode([System.String]$Text) }
+
+function New-PKSReviewSheet
+{
+    <#
+    .SYNOPSIS
+        Writes Review-<package>.html in the package folder: app, commands, detection, quality checks, sandbox result, sign-off.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][System.String]$Path,
+        $Results,
+        [System.String]$Reviewer = ''
+    )
+
+    if (-not $Results) { $Results = Test-PKSPackage -Path $Path }
+    $info = Get-PKSPackageInfo -Path $Path
+    $scriptPath = Join-Path (Join-Path $Path 'Source') 'Invoke-AppDeployToolkit.ps1'
+    $cmd = if (Test-Path -LiteralPath $scriptPath) { Get-PKSPackageCommands -ScriptText ([System.IO.File]::ReadAllText($scriptPath)) } else { [pscustomobject]@{ Install = @(); Uninstall = @() } }
+    $det = Join-Path (Join-Path $Path 'Intune') 'Detect-Application.ps1'
+    $detText = if (Test-Path -LiteralPath $det) { [System.IO.File]::ReadAllText($det) } else { '(missing)' }
+    $infoTxt = Join-Path (Join-Path $Path 'Intune') 'Intune-Info.txt'
+    $intune = if (Test-Path -LiteralPath $infoTxt) { [System.IO.File]::ReadAllText($infoTxt) } else { '(missing)' }
+    $fails = @($Results | Where-Object Status -EQ 'Fail').Count
+    $warns = @($Results | Where-Object Status -EQ 'Warning').Count
+    $verdict = if ($fails) { "NOT READY - $fails blocking issue(s)" } elseif ($warns) { "Ready with $warns warning(s) to review" } else { 'Ready for review' }
+    $color = if ($fails) { '#C42B1C' } elseif ($warns) { '#9D5D00' } else { '#0F7B0F' }
+    $h = { param($t) ConvertTo-PKSHtml $t }
+    $rows = ($Results | ForEach-Object {
+            $c = @{ Pass = '#0F7B0F'; Warning = '#9D5D00'; Fail = '#C42B1C'; Info = '#605E5C' }[$_.Status]
+            "<tr><td>$(& $h $_.Check)</td><td style='color:$c;font-weight:600'>$(& $h $_.Status)</td><td>$(& $h $_.Detail)</td></tr>"
+        }) -join "`n"
+    $html = @"
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Review - $(& $h $info.PackageName)</title>
+<style>
+body{font-family:'Segoe UI',Arial,sans-serif;color:#1B1B1B;max-width:960px;margin:32px auto;padding:0 24px;line-height:1.45}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 8px;border-bottom:1px solid #E1E1E1;padding-bottom:4px}
+.sub{color:#605E5C;margin-bottom:16px}.verdict{display:inline-block;padding:6px 12px;border-radius:6px;color:#fff;background:$color;font-weight:600}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-bottom:1px solid #EDEBE9;padding:6px 8px;text-align:left;vertical-align:top}th{background:#F3F2F1}
+pre{background:#F6F8FA;border:1px solid #E1E1E1;border-radius:6px;padding:10px;font-size:12.5px;white-space:pre-wrap;word-break:break-word}
+.sign td{height:42px}@media print{body{margin:0}}
+</style></head><body>
+<h1>$(& $h $info.PackageName)</h1>
+<div class="sub">$(& $h "$($info.Vendor) $($info.AppName) $($info.Version)  |  $($info.Architecture)  |  $($info.Language)  |  $($info.Context) context  |  Packaged by $($info.Author) on $($info.Created)")</div>
+<div class="verdict">$(& $h $verdict)</div>
+<h2>Install</h2><pre>$(& $h (($cmd.Install) -join "`n"))</pre>
+<h2>Uninstall</h2><pre>$(& $h (($cmd.Uninstall) -join "`n"))</pre>
+<h2>Detection (Intune custom script)</h2><pre>$(& $h $detText)</pre>
+<h2>Quality checks</h2><table><tr><th>Check</th><th>Status</th><th>Detail</th></tr>
+$rows
+</table>
+<h2>Intune settings</h2><pre>$(& $h $intune)</pre>
+<h2>Sign-off</h2>
+<table class="sign"><tr><th style="width:30%">Role</th><th>Name</th><th style="width:20%">Date</th><th style="width:25%">Decision</th></tr>
+<tr><td>Packager</td><td>$(& $h $info.Author)</td><td></td><td></td></tr>
+<tr><td>Reviewer</td><td>$(& $h $Reviewer)</td><td></td><td>Approved / Changes needed</td></tr></table>
+<p class="sub">Generated by Packager Studio on $(Get-Date -Format 'yyyy-MM-dd HH:mm').</p>
+</body></html>
+"@
+    $out = Join-Path $Path "Review-$($info.PackageName).html"
+    [System.IO.File]::WriteAllText($out, $html, (New-Object System.Text.UTF8Encoding($true)))
+    return $out
+}
+#endregion
+
+#region ------------------------------------------------------------ Windows Sandbox test
+function Test-PKSSandboxAvailable
+{
+    <#
+    .SYNOPSIS
+        True when Windows Sandbox is enabled (Windows 11 Pro/Enterprise, feature Containers-DisposableClientVM).
+    #>
+    [CmdletBinding()]
+    param()
+    return (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsSandbox.exe'))
+}
+
+function Get-PKSSandboxRunnerScript
+{
+    <#
+    .SYNOPSIS
+        Script run inside the sandbox: pre-check, install, detect, uninstall, detect again, collect logs, write result.json.
+    #>
+    [CmdletBinding()]
+    param()
+    return @'
+# Packager Studio - Windows Sandbox test runner (runs inside the sandbox as administrator)
+$ErrorActionPreference = 'Continue'
+$results = 'C:\Pkg\Results'
+$run = 'C:\PkgRun'
+$steps = New-Object System.Collections.Generic.List[object]
+$okCodes = 0, 1707, 3010, 1641
+function Write-Progress2([string]$t) { Set-Content -LiteralPath "$results\progress.txt" -Value $t; Write-Host "== $t" -ForegroundColor Cyan }
+function Test-Detected
+{
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Pkg\Intune\Detect-Application.ps1' 2>$null
+    return [bool]($out | Where-Object { "$_".Trim() })
+}
+function Add-Step([string]$Step, $ExitCode, [bool]$Detected, [bool]$Ok, [string]$Detail, [datetime]$Start)
+{
+    $steps.Add([pscustomobject]@{ Step = $Step; ExitCode = $ExitCode; Detected = $Detected; Ok = $Ok; Detail = $Detail; Seconds = [int]((Get-Date) - $Start).TotalSeconds })
+}
+function Invoke-Deployment([string]$Type)
+{
+    $p = Start-Process -FilePath "$run\Invoke-AppDeployToolkit.exe" -ArgumentList "-DeploymentType $Type -DeployMode Silent" -Wait -PassThru
+    return $p.ExitCode
+}
+try
+{
+    Write-Progress2 'Copying the package'
+    Copy-Item -LiteralPath 'C:\Pkg\Source' -Destination $run -Recurse -Force
+    Get-ChildItem -LiteralPath $run -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+
+    $t = Get-Date; Write-Progress2 'Detection before install'
+    $d = Test-Detected
+    Add-Step 'Not detected before install' $null $d (-not $d) $(if ($d) { 'Detection already true on a clean Windows: the rule is too broad.' } else { 'OK' }) $t
+
+    $t = Get-Date; Write-Progress2 'Installing'
+    $c = Invoke-Deployment 'Install'
+    Add-Step 'Install' $c $false ($c -in $okCodes) "Exit code $c$(if ($c -in 3010, 1641) { ' (reboot required)' })" $t
+
+    $t = Get-Date; Write-Progress2 'Detection after install'
+    $d = Test-Detected
+    Add-Step 'Detected after install' $null $d $d $(if ($d) { 'OK' } else { 'The detection script does not find the app after a successful install.' }) $t
+
+    $t = Get-Date; Write-Progress2 'Uninstalling'
+    $c = Invoke-Deployment 'Uninstall'
+    Add-Step 'Uninstall' $c $false ($c -in $okCodes) "Exit code $c" $t
+
+    $t = Get-Date; Write-Progress2 'Detection after uninstall'
+    $d = Test-Detected
+    Add-Step 'Not detected after uninstall' $null $d (-not $d) $(if ($d) { 'Still detected: the uninstall left the app (or the detection) behind.' } else { 'OK' }) $t
+}
+catch { Add-Step 'Runner' $null $false $false $_.Exception.Message (Get-Date) }
+finally
+{
+    New-Item -ItemType Directory -Path "$results\Logs" -Force | Out-Null
+    foreach ($l in 'C:\Windows\Logs\Software', 'C:\ProgramData\Logs\Software', "$env:TEMP")
+    {
+        Get-ChildItem -LiteralPath $l -Filter '*.log' -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 50MB } | Copy-Item -Destination "$results\Logs" -Force -ErrorAction SilentlyContinue
+    }
+    $overall = if ($steps.Count -ge 5 -and -not ($steps | Where-Object { -not $_.Ok })) { 'Pass' } else { 'Fail' }
+    [pscustomobject]@{ Overall = $overall; Finished = (Get-Date -Format 'yyyy-MM-dd HH:mm'); Computer = 'Windows Sandbox'; Steps = $steps } |
+        ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$results\result.json" -Encoding UTF8
+    Write-Progress2 "Finished: $overall"
+    if (Test-Path 'C:\Pkg\Runner\close.flag') { Stop-Computer -Force }
+}
+'@
+}
+
+function New-PKSSandboxTest
+{
+    <#
+    .SYNOPSIS
+        Prepares a Windows Sandbox test of a package: work folder with the runner, Results folder and the .wsb file to open.
+    .OUTPUTS
+        Object with WsbPath, ResultFile, ProgressFile, LogFolder, Folder.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][System.String]$PackagePath,
+        [System.String]$WorkRoot = (Join-Path ([System.IO.Path]::GetTempPath()) 'PackagerStudio\Sandbox'),
+        [switch]$CloseWhenDone,
+        [switch]$NoNetwork
+    )
+
+    $name = Split-Path -Path $PackagePath -Leaf
+    $folder = Join-Path $WorkRoot ("{0}-{1:yyyyMMdd-HHmmss}" -f $name, (Get-Date))
+    $runner = Join-Path $folder 'Runner'
+    $results = Join-Path $folder 'Results'
+    New-Item -ItemType Directory -Path $runner, $results -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $runner 'Run-SandboxTest.ps1'), (Get-PKSSandboxRunnerScript), (New-Object System.Text.UTF8Encoding($true)))
+    if ($CloseWhenDone) { Set-Content -LiteralPath (Join-Path $runner 'close.flag') -Value '1' }
+    $map = {
+        param($host_, $sandbox, $ro)
+        "    <MappedFolder><HostFolder>$([System.Security.SecurityElement]::Escape($host_))</HostFolder><SandboxFolder>$sandbox</SandboxFolder><ReadOnly>$($ro.ToString().ToLower())</ReadOnly></MappedFolder>"
+    }
+    $wsb = @(
+        '<Configuration>'
+        "  <Networking>$(if ($NoNetwork) { 'Disable' } else { 'Default' })</Networking>"
+        '  <MappedFolders>'
+        (& $map (Join-Path $PackagePath 'Source') 'C:\Pkg\Source' $true)
+        (& $map (Join-Path $PackagePath 'Intune') 'C:\Pkg\Intune' $true)
+        (& $map $runner 'C:\Pkg\Runner' $true)
+        (& $map $results 'C:\Pkg\Results' $false)
+        '  </MappedFolders>'
+        '  <LogonCommand><Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Normal -File C:\Pkg\Runner\Run-SandboxTest.ps1</Command></LogonCommand>'
+        '</Configuration>'
+    ) -join "`r`n"
+    $wsbPath = Join-Path $folder "$name.wsb"
+    [System.IO.File]::WriteAllText($wsbPath, $wsb, (New-Object System.Text.UTF8Encoding($false)))
+    [pscustomobject]@{
+        Folder       = $folder
+        WsbPath      = $wsbPath
+        ResultFile   = (Join-Path $results 'result.json')
+        ProgressFile = (Join-Path $results 'progress.txt')
+        LogFolder    = (Join-Path $results 'Logs')
+        PackagePath  = $PackagePath
+    }
+}
+
+function Read-PKSSandboxResult
+{
+    <#
+    .SYNOPSIS
+        Reads result.json of a sandbox test; with -PackagePath, also saves it as Intune\SandboxTest.json for the quality check and review sheet.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$ResultFile, [System.String]$PackagePath)
+    if (-not (Test-Path -LiteralPath $ResultFile)) { return $null }
+    $r = Get-Content -LiteralPath $ResultFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($PackagePath -and (Test-Path -LiteralPath (Join-Path $PackagePath 'Intune')))
+    {
+        Copy-Item -LiteralPath $ResultFile -Destination (Join-Path (Join-Path $PackagePath 'Intune') 'SandboxTest.json') -Force
+    }
+    return $r
+}
+#endregion
+
+#region ------------------------------------------------------------ Update watcher
+function Get-PKSPackageInventory
+{
+    <#
+    .SYNOPSIS
+        Lists the packages in one or more Packages folders (newest revision of each app/arch/language).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String[]]$Root)
+
+    $all = foreach ($r in $Root | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+    {
+        Get-ChildItem -LiteralPath $r -Directory | Where-Object { Test-Path -LiteralPath (Join-Path (Join-Path $_.FullName 'Source') 'Invoke-AppDeployToolkit.ps1') } |
+            ForEach-Object { Get-PKSPackageInfo -Path $_.FullName }
+    }
+    $all | Group-Object { "$($_.Vendor)|$($_.AppName)|$($_.Architecture)|$($_.Language)" } | ForEach-Object {
+        $_.Group | Sort-Object @{ Expression = { ConvertTo-PKSVersionKey $_.Version } }, @{ Expression = { [int]($_.Revision -replace '\D', '0') } } | Select-Object -Last 1
+    } | Sort-Object Vendor, AppName
+}
+
+function Get-PKSUpdateStatus
+{
+    <#
+    .SYNOPSIS
+        Compares packaged versions with the latest version in WinGet. Returns the inventory with Latest and Status.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$Inventory,
+        [scriptblock]$LatestProvider = { param($Id) Get-PKSWingetLatestVersion -Id $Id }
+    )
+
+    $cache = @{}
+    foreach ($p in @($Inventory))
+    {
+        $latest = ''; $status = ''
+        if (-not $p.WinGetId) { $status = 'No WinGet Id' }
+        else
+        {
+            if (-not $cache.ContainsKey($p.WinGetId)) { try { $cache[$p.WinGetId] = [System.String](& $LatestProvider $p.WinGetId) } catch { $cache[$p.WinGetId] = '' } }
+            $latest = $cache[$p.WinGetId]
+            $status = if (-not $latest) { 'Lookup failed' } elseif ((Compare-PKSVersion $latest $p.Version) -gt 0) { 'Update available' } else { 'Up to date' }
+        }
+        [pscustomobject]@{
+            Status = $status; AppName = $p.AppName; Vendor = $p.Vendor; Packaged = $p.Version; Latest = $latest
+            Architecture = $p.Architecture; Language = $p.Language; Context = $p.Context; WinGetId = $p.WinGetId; PackageName = $p.PackageName; Path = $p.Path
+        }
+    }
+}
+
+function Set-PKSPackageWinGetId
+{
+    <#
+    .SYNOPSIS
+        Links a package created outside Studio to its WinGet Id (writes or updates Package.json) so it can be watched.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param([Parameter(Mandatory = $true)][System.String]$Path, [Parameter(Mandatory = $true)][System.String]$WinGetId)
+    $info = Get-PKSPackageInfo -Path $Path
+    $json = Join-Path $Path 'Package.json'
+    $meta = [ordered]@{}
+    if (Test-Path -LiteralPath $json) { (Get-Content -LiteralPath $json -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $meta[$_.Name] = $_.Value } }
+    foreach ($k in 'PackageName', 'Vendor', 'AppName', 'Version', 'Architecture', 'Language', 'Revision', 'Context', 'Author', 'Created') { if (-not $meta[$k]) { $meta[$k] = $info.$k } }
+    $meta['WinGetId'] = $WinGetId
+    if ($PSCmdlet.ShouldProcess($json, 'Save WinGet Id')) { $meta | ConvertTo-Json | Set-Content -LiteralPath $json -Encoding UTF8 }
+}
+#endregion
 
 #region ------------------------------------------------------------ Logs & exit codes
 function Read-PKSCMTraceLog
@@ -1300,4 +1760,4 @@ function Invoke-PKSAIAssist
 
 Export-ModuleMember -Function Get-PKSSwitchProfile, Get-PKSInstallerInfo, Get-PKSMsiProperty, New-PKSPsadtInstallLine, New-PKSPsadtUninstallLine,
 ConvertFrom-PKSYaml, Get-PKSWingetManifestUrl, Get-PKSWingetLatestVersion, Select-PKSLatestVersion, Get-PKSWingetManifest, Find-PKSWingetPackage, ConvertFrom-PKSWingetTable,
-Get-PKSPackagingAdvice, Get-PKSUninstallArguments, New-PKSPackageSpec, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist
+Get-PKSPackagingAdvice, Get-PKSUninstallArguments, New-PKSPackageSpec, Get-PKSPackageInfo, Get-PKSPackageCommands, Test-PKSPackage, New-PKSReviewSheet, Test-PKSSandboxAvailable, Get-PKSSandboxRunnerScript, New-PKSSandboxTest, Read-PKSSandboxResult, Get-PKSPackageInventory, Get-PKSUpdateStatus, Set-PKSPackageWinGetId, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist

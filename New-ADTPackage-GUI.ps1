@@ -779,6 +779,29 @@ function Test-Input
     return ,$errors
 }
 
+function New-PackageMetadata([string]$PackageName)
+{
+    # Package.json: read by Packager Studio (quality check, review sheet, update watcher).
+    $wingetId = if (Get-Variable -Name PrefillWinGetId -Scope Script -ErrorAction SilentlyContinue) { $script:PrefillWinGetId } else { '' }
+    [ordered]@{
+        PackageName  = $PackageName
+        Vendor       = $txtVendor.Text.Trim()
+        AppName      = $txtAppName.Text.Trim()
+        Version      = $txtVersion.Text.Trim()
+        Architecture = $cmbArch.Text
+        Language     = $cmbLang.Text
+        Revision     = "R$($numRev.Value)"
+        Context      = $(if ($rbSystem.Checked) { 'System' } else { 'User' })
+        InstallType  = $(if ($rbInstMsi.Checked) { 'MSI' } else { 'EXE' })
+        InstallFile  = $cmbInstFile.Text
+        Detection    = (Get-DetectionSummary)
+        WinGetId     = [string]$wingetId
+        Author       = $txtAuthor.Text.Trim()
+        Created      = (Get-Date -Format 'yyyy-MM-dd HH:mm')
+        PsadtVersion = $PsadtVersion
+    }
+}
+
 function Set-PrefillValues
 {
     <#
@@ -790,6 +813,7 @@ function Set-PrefillValues
     param([Parameter(Mandatory = $true)]$Spec)
 
     $get = { param($n) if ($Spec.PSObject.Properties[$n] -and $null -ne $Spec.$n) { [string]$Spec.$n } else { '' } }
+    $script:PrefillWinGetId = & $get 'WinGetId'
     $txtVendor.Text = & $get 'Vendor'
     $txtAppName.Text = & $get 'AppName'
     $txtVersion.Text = & $get 'Version'
@@ -877,6 +901,7 @@ function Invoke-CreatePackage
         [System.IO.File]::WriteAllText((Join-Path $intuneFolder 'Detect-Application.ps1'), (Get-DetectionScript), $utf8Bom)
         [System.IO.File]::WriteAllText((Join-Path $intuneFolder 'Intune-Info.txt'), (New-IntuneInfo -PackageName $pkgName -PackageFolder $pkgFolder), $utf8Bom)
         Write-Log 'Intune\Detect-Application.ps1 and Intune\Intune-Info.txt written.'
+        [System.IO.File]::WriteAllText((Join-Path $pkgFolder 'Package.json'), ((New-PackageMetadata -PackageName $pkgName) | ConvertTo-Json), $utf8Bom)
 
         # 5. Optional .intunewin
         if ($chkIntuneWin.Checked -and $chkIntuneWin.Enabled)

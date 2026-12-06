@@ -145,6 +145,8 @@
                     <RadioButton x:Name="NavScripts" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE943;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Script library" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
                     <RadioButton x:Name="NavLogs" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Logs &amp; exit codes" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
                     <RadioButton x:Name="NavPackage" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7B8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="New package" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavQa" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D5;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Check &amp; test" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavUpdates" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE895;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Updates" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
                     <RadioButton x:Name="NavSettings" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Settings" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
                 </StackPanel>
             </DockPanel>
@@ -431,6 +433,100 @@
                                 <Button x:Name="BtnOpenWizard" Style="{StaticResource Primary}" Content="Open the package wizard"/>
                                 <Button x:Name="BtnOpenPackages" Style="{StaticResource Secondary}" Content="Open Packages folder"/>
                                 <Button x:Name="BtnOpenTemplate" Style="{StaticResource Secondary}" Content="Open template folder"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- CHECK & TEST -->
+            <ScrollViewer x:Name="PageQa" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H1}" Text="Check &amp; test a package"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="Quality checks before handover, a full install / detect / uninstall test in Windows Sandbox, and a one-page review sheet for your reviewer."/>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="Package"/>
+                            <DockPanel>
+                                <Button x:Name="BtnQaBrowse" DockPanel.Dock="Right" Style="{StaticResource Secondary}" Content="Browse..." Margin="8,0,0,0"/>
+                                <Button x:Name="BtnQaRefresh" DockPanel.Dock="Right" Style="{StaticResource Secondary}" Content="Refresh" Margin="8,0,0,0"/>
+                                <ComboBox x:Name="CmbQaPackage" DisplayMemberPath="PackageName" Padding="6,5"/>
+                            </DockPanel>
+                            <WrapPanel Margin="0,12,0,0">
+                                <Button x:Name="BtnQaRun" Style="{StaticResource Primary}" Content="Run checks"/>
+                                <Button x:Name="BtnQaSandbox" Style="{StaticResource Primary}" Content="Test in Windows Sandbox"/>
+                                <Button x:Name="BtnQaReview" Style="{StaticResource Secondary}" Content="Create review sheet"/>
+                                <Button x:Name="BtnQaOpen" Style="{StaticResource Secondary}" Content="Open package folder"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="Quality checks"/>
+                            <TextBlock x:Name="QaSummary" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,8" Text="Pick a package and click Run checks."/>
+                            <DataGrid x:Name="GridQa" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="420">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Check" Binding="{Binding Check}" Width="170"/>
+                                    <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="80" FontWeight="SemiBold"/>
+                                    <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*">
+                                        <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="Windows Sandbox test"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="#6B7280" Margin="0,0,0,8" Text="Runs in a clean, disposable Windows: detection before install, silent install, detection, silent uninstall, detection again. Logs are copied back. Needs the Windows Sandbox feature (Windows 11 Pro / Enterprise)."/>
+                            <WrapPanel Margin="0,0,0,8">
+                                <CheckBox x:Name="ChkSbClose" Content="Close the sandbox when the test is finished" Margin="0,0,20,0"/>
+                                <CheckBox x:Name="ChkSbNoNet" Content="No network in the sandbox"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="TxtSandbox" TextWrapping="Wrap" FontWeight="SemiBold" Text="Not started."/>
+                            <DataGrid x:Name="GridSandbox" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" Margin="0,8,0,0" MaxHeight="220">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Step" Binding="{Binding Step}" Width="210"/>
+                                    <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="80" FontWeight="SemiBold"/>
+                                    <DataGridTextColumn Header="Seconds" Binding="{Binding Seconds}" Width="70"/>
+                                    <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button x:Name="BtnSbLogs" Style="{StaticResource Secondary}" Content="Open sandbox logs" IsEnabled="False"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- UPDATES -->
+            <ScrollViewer x:Name="PageUpdates" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H1}" Text="Update watcher"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="Compares the apps in your Packages folder with the latest version in WinGet. Packages built from the catalogue are linked automatically; link the others once with their WinGet Id."/>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,8">
+                                <Button x:Name="BtnUpdRefresh" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Check for updates" Margin="0"/>
+                                <TextBlock x:Name="UpdSummary" VerticalAlignment="Center" FontWeight="SemiBold" TextWrapping="Wrap" Text="Click Check for updates."/>
+                            </DockPanel>
+                            <DataGrid x:Name="GridUpd" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="460" SelectionMode="Single">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="120" FontWeight="SemiBold"/>
+                                    <DataGridTextColumn Header="Application" Binding="{Binding AppName}" Width="*"/>
+                                    <DataGridTextColumn Header="Vendor" Binding="{Binding Vendor}" Width="140"/>
+                                    <DataGridTextColumn Header="Packaged" Binding="{Binding Packaged}" Width="90"/>
+                                    <DataGridTextColumn Header="Latest" Binding="{Binding Latest}" Width="90"/>
+                                    <DataGridTextColumn Header="Arch" Binding="{Binding Architecture}" Width="60"/>
+                                    <DataGridTextColumn Header="Lang" Binding="{Binding Language}" Width="50"/>
+                                    <DataGridTextColumn Header="WinGet Id" Binding="{Binding WinGetId}" Width="160"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <WrapPanel Margin="0,12,0,0">
+                                <Button x:Name="BtnUpdPackage" Style="{StaticResource Primary}" Content="Package the new version"/>
+                                <TextBox x:Name="TxtUpdId" Style="{StaticResource Input}" Width="220" Margin="0,0,8,0" ToolTip="WinGet Id, e.g. 7zip.7zip (search it in App catalogue)"/>
+                                <Button x:Name="BtnUpdLink" Style="{StaticResource Secondary}" Content="Link WinGet Id"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>

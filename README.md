@@ -124,6 +124,18 @@ are marked `EDIT ME`. Custom exit codes use the 70000–79999 range reserved for
 
 In Packager Studio > Catalogue, search an app, select it, then click **Create PSADT package**. Studio downloads the installer (SHA256 checked against the WinGet catalogue, the file is deleted if it does not match) and opens the package wizard with every field already filled in: vendor, app, version, architecture, context, source folder, installer, silent switches, detection (ProductCode or name + version) and uninstall. Review the tabs, then click **Create package**.
 
+### Check & test a package
+
+Packager Studio > **Check & test**: pick a package from your Packages folder (or Browse).
+
+- **Run checks**: structure, installer present and referenced, naming convention, version consistency, script syntax, install *and* uninstall commands, return codes, hard-coded user/network paths, detection script, installer signature, sandbox result.
+- **Test in Windows Sandbox**: a clean disposable Windows runs detection > silent install > detection > silent uninstall > detection; results and logs come back to Studio and are saved in `Intune\SandboxTest.json`. Needs the Windows Sandbox feature (`Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All`, Windows 11 Pro/Enterprise).
+- **Create review sheet**: `Review-<package>.html` in the package folder (commands, detection, checks, sandbox result, sign-off) - print it to PDF for your reviewer.
+
+### Update watcher
+
+Packager Studio > **Updates** compares every package in the Packages folder with the latest WinGet version. Packages built from the catalogue are linked automatically (`Package.json`); link older ones once with **Link WinGet Id**. **Package the new version** downloads the new installer (SHA256 checked) and opens the wizard pre-filled with the same architecture, language and context.
+
 ## 7. Packager Studio (desktop app for packagers)
 
 `PackagerStudio\` is a modern Windows app (PowerShell + WPF) that brings every packaging tool together.

@@ -95,7 +95,7 @@ if (Test-Path -LiteralPath $logo)
     $ui.ImgLogo.Source = $bmp
     $window.Icon = $bmp
 }
-$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.1"
+$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.2"
 $window.Title = 'Packager Studio'
 #endregion
 
@@ -167,9 +167,10 @@ function Start-Work
     $script:Timer.Start()
 }
 
-$Pages = @{ Home = 'PageHome'; Analyze = 'PageAnalyze'; Catalog = 'PageCatalog'; Ai = 'PageAi'; Scripts = 'PageScripts'; Logs = 'PageLogs'; Package = 'PagePackage'; Settings = 'PageSettings' }
+$Pages = @{ Home = 'PageHome'; Analyze = 'PageAnalyze'; Catalog = 'PageCatalog'; Ai = 'PageAi'; Scripts = 'PageScripts'; Logs = 'PageLogs'; Package = 'PagePackage'; Qa = 'PageQa'; Updates = 'PageUpdates'; Settings = 'PageSettings' }
 function Show-Page([string]$Name)
 {
+    if ($Name -eq 'Qa' -and $ui.CmbQaPackage -and -not $ui.CmbQaPackage.ItemsSource) { Update-QaPackageList }
     foreach ($p in $Pages.Keys) { $ui[$Pages[$p]].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
     $nav = $ui["Nav$Name"]
     if ($nav -and -not $nav.IsChecked) { $nav.IsChecked = $true }
@@ -183,6 +184,7 @@ foreach ($p in $Pages.Keys)
 $script:LastInstaller = $null
 $script:LastManifest = $null
 $script:LastAdvice = $null
+$script:WizardOverrides = $null
 $script:CurrentLog = @()
 #endregion
 
@@ -296,6 +298,7 @@ $ui.LstResults.Add_SelectionChanged({
             if ($err) { Show-Error "Could not read the catalogue entry: $err"; return }
             $m = @($r)[0]
             $script:LastManifest = $m
+            $script:WizardOverrides = $null
             $ui.PanelApp.Visibility = 'Visible'
             $ui.AppTitle.Text = "$($m.Name) $($m.Version)"
             $ui.AppMeta.Text = "$($m.Publisher)  |  $($m.Id)  |  License: $($m.License)  |  Released: $($m.ReleaseDate)"
@@ -325,6 +328,11 @@ function Open-PackageWizard([string]$InstallerPath)
     $wizard = Join-Path $TemplateRoot 'New-ADTPackage-GUI.ps1'
     if (-not (Test-Path -LiteralPath $wizard)) { Show-Error "Package wizard not found in $TemplateRoot - set the template folder in Settings."; return }
     $spec = New-PKSPackageSpec -Manifest $script:LastManifest -Advice $script:LastAdvice -InstallerPath $InstallerPath -Architecture ([string]$ui.CmbArch.SelectedItem)
+    if ($script:WizardOverrides)
+    {
+        foreach ($k in $script:WizardOverrides.Keys) { if ($script:WizardOverrides[$k]) { $spec | Add-Member -NotePropertyName $k -NotePropertyValue $script:WizardOverrides[$k] -Force } }
+        $script:WizardOverrides = $null
+    }
     $specDir = Join-Path ([System.IO.Path]::GetTempPath()) 'PackagerStudio'
     New-Item -ItemType Directory -Path $specDir -Force | Out-Null
     $specFile = Join-Path $specDir ("spec-{0:yyyyMMdd-HHmmss}.json" -f (Get-Date))
@@ -580,6 +588,153 @@ $ui.BtnOpenWizard.Add_Click({
     })
 $ui.BtnOpenPackages.Add_Click({ $p = Join-Path $TemplateRoot 'Packages'; if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p | Out-Null }; Start-Process explorer.exe -ArgumentList "`"$p`"" })
 $ui.BtnOpenTemplate.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$TemplateRoot`"" })
+#endregion
+
+#region ------------------------------------------------------------ Check & test
+function Get-PackagesRoot { Join-Path $TemplateRoot 'Packages' }
+function Update-QaPackageList([string]$Select)
+{
+    $items = @(Get-PKSPackageInventory -Root (Get-PackagesRoot) -ErrorAction SilentlyContinue)
+    if ($Select -and -not ($items | Where-Object Path -EQ $Select)) { $items = @(Get-PKSPackageInfo -Path $Select) + $items }
+    $ui.CmbQaPackage.ItemsSource = $items
+    $pick = if ($Select) { $items | Where-Object Path -EQ $Select | Select-Object -First 1 } else { $items | Sort-Object Created -Descending | Select-Object -First 1 }
+    if ($pick) { $ui.CmbQaPackage.SelectedItem = $pick }
+}
+function Get-QaPackagePath
+{
+    $p = $ui.CmbQaPackage.SelectedItem
+    if (-not $p) { Show-Error 'Pick a package first (or Browse to a package folder).'; return $null }
+    return $p.Path
+}
+function Start-QaChecks
+{
+    $path = Get-QaPackagePath; if (-not $path) { return }
+    Start-Work -Status "Checking $(Split-Path $path -Leaf)..." -Params @{ Path = $path } -Work { param($Path) Test-PKSPackage -Path $Path } -OnDone {
+        param($r, $err)
+        if ($err) { Show-Error "Checks failed to run: $err"; return }
+        $rows = @($r)
+        $script:LastQa = $rows
+        $ui.GridQa.ItemsSource = $rows
+        $f = @($rows | Where-Object Status -EQ 'Fail').Count; $w = @($rows | Where-Object Status -EQ 'Warning').Count
+        $ui.QaSummary.Text = if ($f) { "NOT READY - $f blocking issue(s), $w warning(s)." } elseif ($w) { "Ready with $w warning(s) to review." } else { 'All checks passed.' }
+        $ui.QaSummary.Foreground = if ($f) { '#C42B1C' } elseif ($w) { '#9D5D00' } else { '#0F7B0F' }
+        Set-Status "Quality check done: $f fail, $w warning."
+    }
+}
+$script:LastQa = $null
+$script:Sandbox = $null
+$ui.BtnQaRefresh.Add_Click({ Update-QaPackageList })
+$ui.BtnQaBrowse.Add_Click({
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = 'Package folder (the one that contains Source and Intune)'
+        $dlg.SelectedPath = Get-PackagesRoot
+        if ($dlg.ShowDialog() -ne 'OK') { return }
+        if (-not (Test-Path -LiteralPath (Join-Path $dlg.SelectedPath 'Source\Invoke-AppDeployToolkit.ps1'))) { Show-Error 'This folder has no Source\Invoke-AppDeployToolkit.ps1 - pick the package folder.'; return }
+        Update-QaPackageList -Select $dlg.SelectedPath
+    })
+$ui.CmbQaPackage.Add_SelectionChanged({ $ui.GridQa.ItemsSource = $null; $ui.QaSummary.Text = 'Click Run checks.'; $ui.QaSummary.ClearValue([System.Windows.Controls.TextBlock]::ForegroundProperty) })
+$ui.BtnQaRun.Add_Click({ Start-QaChecks })
+$ui.BtnQaOpen.Add_Click({ $p = Get-QaPackagePath; if ($p) { Start-Process explorer.exe -ArgumentList "`"$p`"" } })
+$ui.BtnQaReview.Add_Click({
+        $path = Get-QaPackagePath; if (-not $path) { return }
+        try
+        {
+            $sheet = New-PKSReviewSheet -Path $path -Results (Test-PKSPackage -Path $path)
+            Start-Process $sheet
+            Set-Status "Review sheet created: $sheet (open it in the browser and Print > Save as PDF to send it)."
+        }
+        catch { Show-Error "Could not create the review sheet: $($_.Exception.Message)" }
+    })
+
+# Sandbox: launch, then poll progress.txt / result.json every 3 seconds.
+$script:SbTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:SbTimer.Interval = [TimeSpan]::FromSeconds(3)
+$script:SbTimer.Add_Tick({
+        $t = $script:Sandbox
+        if (-not $t) { $script:SbTimer.Stop(); return }
+        try { if (Test-Path -LiteralPath $t.ProgressFile) { $ui.TxtSandbox.Text = "Running in Windows Sandbox: $((Get-Content -LiteralPath $t.ProgressFile -Raw).Trim())..." } } catch { $null = $_ }
+        $r = $null
+        try { $r = Read-PKSSandboxResult -ResultFile $t.ResultFile -PackagePath $t.PackagePath } catch { return }   # file still being written
+        if (-not $r) { return }
+        $script:SbTimer.Stop()
+        $ui.GridSandbox.ItemsSource = @($r.Steps | ForEach-Object { [pscustomobject]@{ Step = $_.Step; Result = $(if ($_.Ok) { 'OK' } else { 'FAILED' }); Seconds = $_.Seconds; Detail = $_.Detail } })
+        $ui.TxtSandbox.Text = if ($r.Overall -eq 'Pass') { "PASSED - install, detection and uninstall all work ($($r.Finished))." } else { "FAILED - see the steps below and the logs ($($r.Finished))." }
+        $ui.TxtSandbox.Foreground = if ($r.Overall -eq 'Pass') { '#0F7B0F' } else { '#C42B1C' }
+        $ui.BtnSbLogs.IsEnabled = $true
+        Set-Status "Sandbox test $($r.Overall). Result saved in the package (Intune\SandboxTest.json) for the checks and the review sheet."
+        if ($ui.GridQa.ItemsSource) { Start-QaChecks }
+    })
+$ui.BtnQaSandbox.Add_Click({
+        $path = Get-QaPackagePath; if (-not $path) { return }
+        if (-not (Test-PKSSandboxAvailable))
+        {
+            Show-Error "Windows Sandbox is not enabled on this PC.`n`nIn an elevated PowerShell run:`nEnable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All`n`nthen restart. It needs Windows 11 Pro/Enterprise and virtualization enabled in the BIOS."
+            return
+        }
+        if (Get-Process -Name WindowsSandbox, WindowsSandboxClient, WindowsSandboxRemoteSession -ErrorAction SilentlyContinue)
+        {
+            Show-Error 'A Windows Sandbox is already running - close it first (only one can run at a time).'
+            return
+        }
+        $script:Sandbox = New-PKSSandboxTest -PackagePath $path -CloseWhenDone:([bool]$ui.ChkSbClose.IsChecked) -NoNetwork:([bool]$ui.ChkSbNoNet.IsChecked)
+        Remove-Item -LiteralPath (Join-Path $path 'Intune\SandboxTest.json') -Force -ErrorAction SilentlyContinue
+        $ui.GridSandbox.ItemsSource = $null
+        $ui.BtnSbLogs.IsEnabled = $false
+        $ui.TxtSandbox.ClearValue([System.Windows.Controls.TextBlock]::ForegroundProperty)
+        $ui.TxtSandbox.Text = 'Starting Windows Sandbox (first start can take a minute)...'
+        Start-Process -FilePath $script:Sandbox.WsbPath
+        $script:SbTimer.Start()
+        Set-Status 'Windows Sandbox started - the test runs by itself, results appear here.'
+    })
+$ui.BtnSbLogs.Add_Click({ if ($script:Sandbox) { Start-Process explorer.exe -ArgumentList "`"$($script:Sandbox.LogFolder)`"" } })
+#endregion
+
+#region ------------------------------------------------------------ Updates
+function Start-UpdateCheck
+{
+    Start-Work -Status 'Checking the latest versions in WinGet...' -Params @{ Root = (Get-PackagesRoot) } -Work {
+        param($Root)
+        Get-PKSUpdateStatus -Inventory @(Get-PKSPackageInventory -Root $Root)
+    } -OnDone {
+        param($r, $err)
+        if ($err) { Show-Error "Update check failed: $err"; return }
+        $rows = @($r | Sort-Object @{ Expression = { @{ 'Update available' = 0; 'Lookup failed' = 1; 'No WinGet Id' = 2; 'Up to date' = 3 }[$_.Status] } }, AppName)
+        $ui.GridUpd.ItemsSource = $rows
+        $n = @($rows | Where-Object Status -EQ 'Update available').Count
+        $ui.UpdSummary.Text = "$($rows.Count) packaged app(s) - $n update(s) available, $(@($rows | Where-Object Status -EQ 'No WinGet Id').Count) not linked to WinGet."
+        Set-Status "Update check done: $n update(s) available."
+    }
+}
+$ui.BtnUpdRefresh.Add_Click({ Start-UpdateCheck })
+$ui.GridUpd.Add_SelectionChanged({ $s = $ui.GridUpd.SelectedItem; if ($s) { $ui.TxtUpdId.Text = $s.WinGetId } })
+$ui.BtnUpdLink.Add_Click({
+        $s = $ui.GridUpd.SelectedItem
+        $id = $ui.TxtUpdId.Text.Trim()
+        if (-not $s -or -not $id) { Show-Error 'Select a package and type its WinGet Id (find it in App catalogue).'; return }
+        Set-PKSPackageWinGetId -Path $s.Path -WinGetId $id
+        Start-UpdateCheck
+    })
+$ui.BtnUpdPackage.Add_Click({
+        $s = $ui.GridUpd.SelectedItem
+        if (-not $s) { Show-Error 'Select an app in the list.'; return }
+        if (-not $s.WinGetId) { Show-Error 'Link this package to its WinGet Id first.'; return }
+        $version = if ($s.Latest) { $s.Latest } else { $null }
+        Start-Work -Status "Reading $($s.WinGetId) $version from the catalogue..." -Params @{ Id = $s.WinGetId; Version = $version } -Work {
+            param($Id, $Version)
+            Get-PKSWingetManifest -Id $Id -Version $Version
+        } -OnDone {
+            param($r, $err)
+            if ($err) { Show-Error "Could not read the catalogue entry: $err"; return }
+            $sel = $ui.GridUpd.SelectedItem
+            $m = @($r)[0]
+            $arch = ([string]$sel.Architecture).ToLower()
+            $script:LastManifest = $m
+            $script:LastAdvice = Get-PKSPackagingAdvice -Manifest $m -Architecture $arch
+            if (-not $script:LastAdvice.Installer) { Show-Error "No $arch installer for $($m.Name) $($m.Version) in the catalogue."; return }
+            $script:WizardOverrides = @{ Architecture = $sel.Architecture; Language = $sel.Language; Context = $sel.Context }
+            Start-InstallerDownload -ThenPackage
+        }
+    })
 #endregion
 
 #region ------------------------------------------------------------ Settings
