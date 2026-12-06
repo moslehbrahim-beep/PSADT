@@ -175,6 +175,19 @@ Folded: >-
             ($r.Results | Where-Object Source -like 'Chocolatey*').Details | Should -Match '\(7zip\)'
             $r.Description | Should -Match 'LZMA2'
         }
+        It 'ignores look-alike Chocolatey packages (Easy 7-Zip is not 7-Zip)' {
+            $easy = [pscustomobject]@{ Id = 'easy7zip'; Title = 'Easy 7-Zip'; Version = '0.1.6'; Summary = 'Easy 7-Zip'; Description = ('Briefly speaking, Easy 7-Zip is an easy-to-use version of 7-Zip. ' * 10); ProjectUrl = 'https://e7z.org' }
+            $real = [pscustomobject]@{ Id = '7zip.install'; Title = '7-Zip (Install)'; Version = '26.6.0'; Summary = 'File archiver'; Description = '7-Zip is a file archiver with a high compression ratio, LZMA2 and many formats supported in this package description.'; ProjectUrl = 'https://www.7-zip.org/' }
+            $r = Invoke-PKSAppResearch -Name '7-Zip' -Manifest $m7 -Providers @{ Evergreen = { throw 'no' }; Chocolatey = { param($n) @($easy, $real) }; GitHub = { throw 'no' } }
+            $row = $r.Results | Where-Object Source -like 'Chocolatey*'
+            $row.Details | Should -Match '7zip\.install'
+            $row.Version | Should -Be '26.6.0'
+            $r.Description | Should -Not -Match 'Easy'
+            $r.Description | Should -Match 'LZMA2'
+            $only = Invoke-PKSAppResearch -Name '7-Zip' -Providers @{ Evergreen = { throw 'no' }; Chocolatey = { param($n) @($easy) }; GitHub = { throw 'no' } }
+            ($only.Results | Where-Object Source -like 'Chocolatey*').Status | Should -Be 'Not found'
+            $only.Description | Should -BeNullOrEmpty
+        }
         It 'keeps going when sources fail' {
             $r = Invoke-PKSAppResearch -Name 'Nothing' -Providers @{ Evergreen = { throw 'No Evergreen app' }; Chocolatey = { @() }; GitHub = { throw 'x' } }
             $r.Latest | Should -BeNullOrEmpty

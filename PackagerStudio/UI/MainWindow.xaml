@@ -239,13 +239,13 @@
                     <TextBox x:Name="TxtSearch" Style="{StaticResource Input}" FontSize="14"/>
                 </DockPanel>
                 <Grid Grid.Row="2">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="330"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="440"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <ListView x:Name="LstResults" Margin="0,0,14,0" BorderBrush="#E3E7ED">
                         <ListView.View>
                             <GridView>
-                                <GridViewColumn Header="Name" Width="150" DisplayMemberBinding="{Binding Name}"/>
-                                <GridViewColumn Header="Id" Width="110" DisplayMemberBinding="{Binding Id}"/>
-                                <GridViewColumn Header="Version" Width="60" DisplayMemberBinding="{Binding Version}"/>
+                                <GridViewColumn Header="Name" Width="160" DisplayMemberBinding="{Binding Name}"/>
+                                <GridViewColumn Header="Id" Width="170" DisplayMemberBinding="{Binding Id}"/>
+                                <GridViewColumn Header="Version" Width="80" DisplayMemberBinding="{Binding Version}"/>
                             </GridView>
                         </ListView.View>
                     </ListView>

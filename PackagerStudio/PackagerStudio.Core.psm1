@@ -920,14 +920,15 @@ function Invoke-PKSAppResearch
     if ($Providers) { foreach ($k in $Providers.Keys) { $p[$k] = $Providers[$k] } }
 
     $rows = New-Object System.Collections.Generic.List[object]
-    $descriptions = New-Object System.Collections.Generic.List[string]
+    $chocoDescriptions = New-Object System.Collections.Generic.List[string]
+    $wingetDescription = $null
     $homepage = $null
 
     # WinGet (already read by the caller)
     if ($Manifest)
     {
         $rows.Add([pscustomobject]@{ Source = 'WinGet (Microsoft)'; Version = [System.String]$Manifest.Version; Status = 'OK'; Details = $Manifest.ShortDescription; Link = $Manifest.Homepage })
-        if ($Manifest.Description) { $descriptions.Add($Manifest.Description) }
+        $wingetDescription = $Manifest.Description
         $homepage = $Manifest.Homepage
     }
     else
@@ -943,19 +944,28 @@ function Invoke-PKSAppResearch
     }
     catch { $rows.Add([pscustomobject]@{ Source = 'Vendor site (Evergreen)'; Version = ''; Status = 'Not found'; Details = $_.Exception.Message; Link = $null }) }
 
-    # Chocolatey community
+    # Chocolatey community - only packages of the SAME app (7zip, 7zip.install, 7zip.portable), never look-alikes (easy7zip)
     try
     {
         $c = @(& $p.Chocolatey $Name)
         $compact = ($Name -replace '[^A-Za-z0-9]', '').ToLower()
-        $best = @($c | Where-Object { ($_.Id -replace '[^A-Za-z0-9]', '').ToLower() -eq $compact -or ($_.Title -replace '[^A-Za-z0-9]', '').ToLower() -eq $compact }) + $c | Select-Object -First 1
+        $sameApp = @($c | Where-Object {
+                $idBase = ((([System.String]$_.Id).ToLower() -split '\.')[0]) -replace '[^a-z0-9]', ''
+                $titleBase = (([System.String]$_.Title).ToLower() -replace '\(.*?\)', '') -replace '[^a-z0-9]', ''
+                $idBase -eq $compact -or $titleBase -eq $compact
+            })
+        $best = @($sameApp | Sort-Object { ([System.String]$_.Id).Length }) | Select-Object -First 1
         if ($best)
         {
             $rows.Add([pscustomobject]@{ Source = 'Chocolatey community'; Version = [System.String]$best.Version; Status = 'OK'; Details = "$($best.Title) ($($best.Id)) - $($best.Summary)"; Link = "https://community.chocolatey.org/packages/$($best.Id)" })
-            foreach ($d in @($c | Where-Object { $_.Description } | ForEach-Object { $_.Description })) { $descriptions.Add($d) }
+            foreach ($d in @($sameApp | Where-Object { $_.Description } | ForEach-Object { $_.Description })) { $chocoDescriptions.Add($d) }
             if (-not $homepage) { $homepage = $best.ProjectUrl }
         }
-        else { $rows.Add([pscustomobject]@{ Source = 'Chocolatey community'; Version = ''; Status = 'Not found'; Details = "No package matches '$Name'"; Link = $null }) }
+        else
+        {
+            $closest = @($c | Select-Object -First 3 | ForEach-Object { $_.Id }) -join ', '
+            $rows.Add([pscustomobject]@{ Source = 'Chocolatey community'; Version = ''; Status = 'Not found'; Details = "No package for '$Name'$(if ($closest) { " (similar: $closest)" })"; Link = $null })
+        }
     }
     catch { $rows.Add([pscustomobject]@{ Source = 'Chocolatey community'; Version = ''; Status = 'Error'; Details = $_.Exception.Message; Link = $null }) }
 
@@ -984,7 +994,8 @@ function Invoke-PKSAppResearch
         Latest        = $latest
         LatestSources = $latestSources
         WingetBehind  = [bool]$wingetBehind
-        Description   = @($descriptions | Sort-Object Length -Descending | Select-Object -First 1)[0]
+        # WinGet first; a Chocolatey description of the same app only when WinGet has little or nothing
+        Description   = $(if ($wingetDescription -and $wingetDescription.Length -ge 80) { $wingetDescription } elseif ($chocoDescriptions.Count) { @($chocoDescriptions | Sort-Object Length -Descending)[0] } else { $wingetDescription })
         Homepage      = $homepage
         Results       = $rows.ToArray()
     }

@@ -113,6 +113,14 @@ function Copy-Text([string]$Text, [string]$What = 'Text')
     if ($Text) { [System.Windows.Clipboard]::SetText($Text); Set-Status "$What copied to the clipboard." }
 }
 
+function Format-Description([string]$Text, [int]$Max = 600)
+{
+    if (-not $Text) { return '' }
+    $t = ($Text -replace '(\r?\n){3,}', "`n`n").Trim()
+    if ($t.Length -le $Max) { return $t }
+    return $t.Substring(0, $Max).TrimEnd() + ' ...'
+}
+
 function Open-Url([string]$Url)
 {
     if ($Url -match '^https?://') { Start-Process $Url } else { Set-Status 'No link available.' }
@@ -291,7 +299,7 @@ $ui.LstResults.Add_SelectionChanged({
             $ui.PanelApp.Visibility = 'Visible'
             $ui.AppTitle.Text = "$($m.Name) $($m.Version)"
             $ui.AppMeta.Text = "$($m.Publisher)  |  $($m.Id)  |  License: $($m.License)  |  Released: $($m.ReleaseDate)"
-            $ui.AppDesc.Text = $m.Description
+            $ui.AppDesc.Text = Format-Description $m.Description
             $ui.GridInstallers.ItemsSource = @($m.Installers)
             Show-Advice
             Set-Status "Latest version in the catalogue: $($m.Version)."
@@ -352,7 +360,8 @@ function Start-Research([string]$Name, $Manifest)
             $ui.AppTitle.Text = $x.Name
             $ui.AppMeta.Text = "Not taken from WinGet - results from the other free sources$(if ($x.Homepage) { "  |  $($x.Homepage)" })"
         }
-        if ($x.Description -and $x.Description.Length -gt $ui.AppDesc.Text.Length) { $ui.AppDesc.Text = $x.Description }
+        # Research only returns descriptions of the same app, so a fuller one may replace a one-line WinGet summary
+        if ($x.Description -and $x.Description.Length -gt $ui.AppDesc.Text.Length) { $ui.AppDesc.Text = Format-Description $x.Description }
         $evergreenMissing = @($x.Results | Where-Object { $_.Source -like '*Evergreen*' -and $_.Details -like '*not installed*' }).Count -gt 0
         $ui.BtnInstallEvergreen.Visibility = if ($evergreenMissing) { 'Visible' } else { 'Collapsed' }
         Set-Status $(if ($x.Latest) { "Newest version found: $($x.Latest)." } else { 'Research finished - no version found.' })
