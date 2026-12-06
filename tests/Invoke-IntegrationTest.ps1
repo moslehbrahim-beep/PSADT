@@ -83,6 +83,15 @@ function Remove-Existing7Zip
 }
 Remove-Existing7Zip
 
+# Deployment markers written by the APT extension (PreClose callback)
+$markerRoot = 'HKLM:\SOFTWARE\PSADT-Deployments'
+Remove-Item -Path $markerRoot -Recurse -Force -ErrorAction SilentlyContinue
+function Get-LatestMarker
+{
+    if (!(Test-Path $markerRoot)) { return $null }
+    Get-ChildItem $markerRoot | ForEach-Object { Get-ItemProperty $_.PSPath } | Sort-Object Date -Descending | Select-Object -First 1
+}
+
 Reset-MockControls
 $chkOpen.Checked = $false
 $chkIntuneWin.Checked = Test-Path -LiteralPath $IntuneWinUtil
@@ -133,6 +142,10 @@ $code = Invoke-Package 'Install'
 Assert-True ($code -in 0, 3010) "Install exit code $code"
 Assert-True (Test-Path "$env:ProgramFiles\7-Zip\7z.exe") '7z.exe present'
 Assert-True (Test-Detection) 'Detection script reports Detected'
+$m = Get-LatestMarker
+Assert-True ($m -and $m.DeploymentType -eq 'Install' -and $m.Result -eq 'Success' -and $m.ExitCode -eq '0') "APT marker after install: $($m.DeploymentType)/$($m.Result)/$($m.ExitCode)"
+$extLoaded = Get-ChildItem $logDir -Filter '*.log' -ErrorAction SilentlyContinue | Select-String -SimpleMatch 'APT :: Deployment marker written'
+Assert-True ([bool]$extLoaded) 'APT extension module loaded and logged with the APT :: prefix'
 
 Write-Host "`n== Install again (must be skipped)"
 $code = Invoke-Package 'Install'
@@ -146,6 +159,8 @@ Assert-True ($code -in 0, 3010) "Uninstall exit code $code"
 Start-Sleep -Seconds 3
 Assert-True (-not (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) '7z.exe removed'
 Assert-True (-not (Test-Detection)) 'Not detected after uninstall'
+$m = Get-LatestMarker
+Assert-True ($m -and $m.DeploymentType -eq 'Uninstall' -and $m.Result -eq 'Success') "APT marker after uninstall: $($m.DeploymentType)/$($m.Result)/$($m.ExitCode)"
 
 Write-Host ''
 if ($script:failures -gt 0)

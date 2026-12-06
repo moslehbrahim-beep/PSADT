@@ -96,6 +96,30 @@ is trimmed (Zero-Config moved out), `Auto` mode now goes silent even with no pro
 Run locally: `Invoke-Pester ./tests` (unit), or from an elevated prompt
 `./tests/Invoke-IntegrationTest.ps1 -Scenario Msi -InstallerPath C:\temp\7z2409-x64.msi -WorkDir C:\temp\it`.
 
+## 6. Team functions (APT conventions in v4)
+
+`PSAppDeployToolkit.Extensions` is loaded automatically by every package. It carries the team's v3 "APT"
+habits over to v4, and the old names still work as aliases:
+
+| v3 (APT) | v4 function | Example |
+|---|---|---|
+| `APT ::` log prefix | `Write-APTLog` | `Write-APTLog 'Licence copied.'` (`-Severity 2` warning, `3` error) |
+| `APT-RunCustomDetection` | `Invoke-APTCustomDetection` | `$Appdetected = Invoke-APTCustomDetection -DisplayName '7-Zip*' -MinimumVersion '24.09'` |
+| `$Appdetected` gate | (same pattern) | `if ($Appdetected) { Write-APTLog 'Already installed.'; return }` |
+| `APT-CloseProcesses` | `Close-APTProcess` | `Close-APTProcess -Name 'excel', 'winword'` (silent; graceful close, then force) |
+
+`Invoke-APTCustomDetection` methods: `-ProductCode`, `-DisplayName` (+ `-MinimumVersion`), `-FilePath`
+(+ `-MinimumVersion`, `%ProgramFiles%` allowed), `-RegistryKey` (+ `-ValueName`, `-ExpectedValue`), `-ScriptBlock`.
+
+**Deployment markers (diagnostics):** every deployment automatically records its result, through a PSADT
+`PreClose` callback, in `HKLM:\SOFTWARE\PSADT-Deployments\<InstallName>` (or `HKCU` for user-context
+packages). It stores the app, version, `DeploymentType`, `ExitCode`, `Result` (Success / RebootRequired /
+Deferred / Retry / Failed) and the date. On a device, `Get-APTDeploymentMarker | Where-Object Result -ne 'Success'`
+lists what went wrong, and a Remediation can report it for the whole fleet.
+
+The settings at the top of the module (`$Script:APTConfig`: log prefix, marker registry key, auto-marker on/off)
+are marked `EDIT ME`. Custom exit codes use the 70000–79999 range reserved for extensions.
+
 ## Notes
 
 - Logs on devices: `C:\Windows\Logs\Software` (System) / `C:\ProgramData\Logs\Software` (User).
