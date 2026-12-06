@@ -5,3 +5,4 @@ Packages/*
 IntuneWinAppUtil.exe
 *.lnk
 testResults*.xml
+build/out/

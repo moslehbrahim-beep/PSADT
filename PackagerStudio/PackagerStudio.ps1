@@ -95,7 +95,7 @@ if (Test-Path -LiteralPath $logo)
     $ui.ImgLogo.Source = $bmp
     $window.Icon = $bmp
 }
-$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.6"
+$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 1.0"
 $window.Title = 'Packager Studio'
 #endregion
 

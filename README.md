@@ -20,6 +20,26 @@ PSADT-Company-Template\
 └── PSAppDeployToolkit.Extensions\  ← put shared company functions here (included in every package)
 ```
 
+## 0. Install with the setup EXE (recommended)
+
+Download **PackagerStudio-Setup-x.y.z.exe** from the [Releases](../../releases) page (or the *PackagerStudio-Setup* artifact of any CI run) and run it.
+
+- Installs for your account only (no admin rights): `%LOCALAPPDATA%\Programs\PackagerStudio` - toolkit, template, Packager Studio, package wizard.
+- Start Menu > **Packager Studio** folder: *Packager Studio*, *Packaging Console*, *Packages folder*. No desktop shortcut.
+- Shortcuts start the signed Windows PowerShell with the scripts - no compiled script EXE (those get flagged by Defender for Endpoint).
+- Uninstall from *Settings > Apps*: your `Packages` folder is kept. Silent: `PackagerStudio-Setup-x.y.z.exe /VERYSILENT` and `unins000.exe /VERYSILENT`.
+
+**Setup with your company branding** (build it on your PC, never commit your branding to the public repo):
+
+```powershell
+winget install JRSoftware.InnoSetup          # free, once
+# C:\Branding\MyCompany\Config\config.psd1 and C:\Branding\MyCompany\Assets\AppIcon.png, AppIcon.Dark.png, Banner.Classic.png
+.\build\Build-Installer.ps1 -BrandingPath C:\Branding\MyCompany
+# -> build\out\PackagerStudio-Setup-<version>.exe
+```
+
+The setup is not code-signed: Windows SmartScreen may warn on first run. Sign it with your company certificate for wide distribution (`signtool sign /fd SHA256 /a PackagerStudio-Setup-x.y.z.exe`), or deploy it with Intune as a Win32 app (`/VERYSILENT`).
+
 ## 1. Branding (one time, 5 minutes)
 
 1. **Logo and banner**: replace the placeholder images in `Assets\` with files of the same name:

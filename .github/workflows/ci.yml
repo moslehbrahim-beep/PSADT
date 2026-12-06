@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -42,7 +43,8 @@ jobs:
                      @(Invoke-ScriptAnalyzer -Path ./Create-Shortcut.ps1 -Severity Warning, Error) +
                      @(Invoke-ScriptAnalyzer -Path ./PSAppDeployToolkit.Extensions/PSAppDeployToolkit.Extensions.psm1 -Severity Warning, Error) +
                      @(Invoke-ScriptAnalyzer -Path ./tests -Recurse -Severity Error) +
-                     @(Invoke-ScriptAnalyzer -Path ./PackagerStudio -Recurse -Severity Error)
+                     @(Invoke-ScriptAnalyzer -Path ./PackagerStudio -Recurse -Severity Error) +
+                     @(Invoke-ScriptAnalyzer -Path ./build -Recurse -Severity Error)
           foreach ($r in $results) {
             $level = if ("$($r.Severity)" -in 'Error', 'ParseError') { 'error' } else { 'warning' }
             Write-Host "::$level file=$($r.ScriptPath),line=$($r.Line),title=$($r.RuleName)::$($r.Message)"
@@ -132,3 +134,43 @@ jobs:
         with:
           name: integration-${{ matrix.scenario }}
           path: ${{ runner.temp }}/evidence
+
+  installer:
+    name: Setup EXE (build, install, run, uninstall)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Inno Setup (free)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error title=Inno Setup::choco install failed ($LASTEXITCODE)"; exit 1 }
+          exit 0
+
+      - name: Build PackagerStudio-Setup.exe
+        shell: pwsh
+        run: |
+          try { ./build/Build-Installer.ps1 }
+          catch { Write-Host "::error title=Build setup::$($_.Exception.Message)"; exit 1 }
+          exit 0
+
+      - name: Install silently, start Packager Studio, uninstall
+        shell: powershell
+        run: |
+          $setup = (Get-ChildItem build/out/PackagerStudio-Setup-*.exe | Select-Object -First 1).FullName
+          ./build/Test-Installer.ps1 -Setup $setup
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: PackagerStudio-Setup
+          path: build/out/PackagerStudio-Setup-*.exe
+
+      - name: Attach the setup to the GitHub release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/out/PackagerStudio-Setup-*.exe
