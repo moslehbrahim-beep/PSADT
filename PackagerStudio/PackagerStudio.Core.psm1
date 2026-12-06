@@ -2408,6 +2408,37 @@ function ConvertFrom-PKSPropertyLines
     return $h
 }
 
+function Initialize-PKSMsiNative
+{
+    # msi.dll API used to build transforms (Windows only). Loaded once per session.
+    if ('PKS.MsiNative' -as [type]) { return }
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+namespace PKS {
+    public static class MsiNative {
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)] public static extern uint MsiOpenDatabase(string szDatabasePath, IntPtr szPersist, out IntPtr phDatabase);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)] public static extern uint MsiDatabaseOpenView(IntPtr hDatabase, string szQuery, out IntPtr phView);
+        [DllImport("msi.dll")] public static extern uint MsiViewExecute(IntPtr hView, IntPtr hRecord);
+        [DllImport("msi.dll")] public static extern uint MsiViewClose(IntPtr hView);
+        [DllImport("msi.dll")] public static extern uint MsiCloseHandle(IntPtr hAny);
+        [DllImport("msi.dll")] public static extern uint MsiDatabaseCommit(IntPtr hDatabase);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)] public static extern uint MsiDatabaseGenerateTransform(IntPtr hDatabase, IntPtr hDatabaseReference, string szTransformFile, int iReserved1, int iReserved2);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)] public static extern uint MsiCreateTransformSummaryInfo(IntPtr hDatabase, IntPtr hDatabaseReference, string szTransformFile, int iErrorConditions, int iValidation);
+        public static void Check(uint result, string what) {
+            if (result != 0) { throw new InvalidOperationException(what + " failed with Windows Installer error " + result); }
+        }
+        public static void Exec(IntPtr hDatabase, string sql) {
+            IntPtr view;
+            Check(MsiDatabaseOpenView(hDatabase, sql, out view), "MsiDatabaseOpenView (" + sql + ")");
+            try { Check(MsiViewExecute(view, IntPtr.Zero), "MsiViewExecute (" + sql + ")"); }
+            finally { MsiViewClose(view); MsiCloseHandle(view); }
+        }
+    }
+}
+"@
+}
+
 function New-PKSMsiTransform
 {
     <#
@@ -2429,40 +2460,42 @@ function New-PKSMsiTransform
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ("pks-mst-{0}.msi" -f [guid]::NewGuid().ToString('N'))
     Copy-Item -LiteralPath $msi -Destination $work -Force
     (Get-Item -LiteralPath $work).IsReadOnly = $false
-    # COM objects are passed raw (never through a script block or a PowerShell array of wrapped objects):
-    # Windows Installer rejects PSObject-wrapped databases with DISP_E_TYPEMISMATCH.
-    $bf = [System.Reflection.BindingFlags]::InvokeMethod
+    # Existing property names are read with the COM reader (read-only); the transform itself is built with the
+    # native msi.dll API: handles only, no COM object marshalling (COM gave DISP_E_TYPEMISMATCH on GenerateTransform).
+    $existing = @()
     $installer = New-Object -ComObject WindowsInstaller.Installer
     try
     {
-        $argsOrig = New-Object 'object[]' 2; $argsOrig[0] = $msi; $argsOrig[1] = 0
-        $orig = [System.Management.Automation.PSObject]::AsPSObject($installer.GetType().InvokeMember('OpenDatabase', $bf, $null, $installer, $argsOrig)).BaseObject
-        $argsCopy = New-Object 'object[]' 2; $argsCopy[0] = $work; $argsCopy[1] = 1
-        $copy = [System.Management.Automation.PSObject]::AsPSObject($installer.GetType().InvokeMember('OpenDatabase', $bf, $null, $installer, $argsCopy)).BaseObject
-        $existing = @(Invoke-PKSMsiQuery $copy 'SELECT `Property` FROM `Property`' 'Property' | ForEach-Object Property)
-        foreach ($k in $Properties.Keys)
-        {
-            $v = [System.String]$Properties[$k]
-            $sql = if ($existing -ccontains $k) { "UPDATE ``Property`` SET ``Value`` = '$v' WHERE ``Property`` = '$k'" } else { "INSERT INTO ``Property`` (``Property``, ``Value``) VALUES ('$k', '$v')" }
-            $sqlArgs = New-Object 'object[]' 1; $sqlArgs[0] = $sql
-            $view = [System.Management.Automation.PSObject]::AsPSObject($copy.GetType().InvokeMember('OpenView', $bf, $null, $copy, $sqlArgs)).BaseObject
-            [void]$view.GetType().InvokeMember('Execute', $bf, $null, $view, $null)
-            [void]$view.GetType().InvokeMember('Close', $bf, $null, $view, $null)
-            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($view)
-        }
-        [void]$copy.GetType().InvokeMember('Commit', $bf, $null, $copy, $null)
-        if (Test-Path -LiteralPath $OutputPath) { Remove-Item -LiteralPath $OutputPath -Force }
-        $genArgs = New-Object 'object[]' 2; $genArgs[0] = $orig; $genArgs[1] = [System.String]$OutputPath
-        [void]$copy.GetType().InvokeMember('GenerateTransform', $bf, $null, $copy, $genArgs)
-        $sumArgs = New-Object 'object[]' 4; $sumArgs[0] = $orig; $sumArgs[1] = [System.String]$OutputPath; $sumArgs[2] = [int]0; $sumArgs[3] = [int]0
-        [void]$copy.GetType().InvokeMember('CreateTransformSummaryInfo', $bf, $null, $copy, $sumArgs)
-        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($copy)
-        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($orig)
+        $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($msi, 0))
+        $existing = @(Invoke-PKSMsiQuery $db 'SELECT `Property` FROM `Property`' 'Property' | ForEach-Object Property)
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($db)
     }
     finally
     {
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
         [System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers()
+    }
+    Initialize-PKSMsiNative
+    $hOrig = [IntPtr]::Zero; $hCopy = [IntPtr]::Zero
+    try
+    {
+        [PKS.MsiNative]::Check([PKS.MsiNative]::MsiOpenDatabase($msi, [IntPtr]0, [ref]$hOrig), 'MsiOpenDatabase (original)')
+        [PKS.MsiNative]::Check([PKS.MsiNative]::MsiOpenDatabase($work, [IntPtr]1, [ref]$hCopy), 'MsiOpenDatabase (copy)')
+        foreach ($k in $Properties.Keys)
+        {
+            $v = [System.String]$Properties[$k]
+            $sql = if ($existing -ccontains $k) { "UPDATE ``Property`` SET ``Value`` = '$v' WHERE ``Property`` = '$k'" } else { "INSERT INTO ``Property`` (``Property``, ``Value``) VALUES ('$k', '$v')" }
+            [PKS.MsiNative]::Exec($hCopy, $sql)
+        }
+        [PKS.MsiNative]::Check([PKS.MsiNative]::MsiDatabaseCommit($hCopy), 'MsiDatabaseCommit')
+        if (Test-Path -LiteralPath $OutputPath) { Remove-Item -LiteralPath $OutputPath -Force }
+        [PKS.MsiNative]::Check([PKS.MsiNative]::MsiDatabaseGenerateTransform($hCopy, $hOrig, $OutputPath, 0, 0), 'MsiDatabaseGenerateTransform')
+        [PKS.MsiNative]::Check([PKS.MsiNative]::MsiCreateTransformSummaryInfo($hCopy, $hOrig, $OutputPath, 0, 0), 'MsiCreateTransformSummaryInfo')
+    }
+    finally
+    {
+        if ($hCopy -ne [IntPtr]::Zero) { [void][PKS.MsiNative]::MsiCloseHandle($hCopy) }
+        if ($hOrig -ne [IntPtr]::Zero) { [void][PKS.MsiNative]::MsiCloseHandle($hOrig) }
         Remove-Item -LiteralPath $work -Force -ErrorAction SilentlyContinue
     }
     return $OutputPath
