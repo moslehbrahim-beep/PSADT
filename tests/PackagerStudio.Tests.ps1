@@ -523,6 +523,40 @@ Describe 'Reverse engineering of stubborn installers' {
         [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Join-Path $s.Folder 'Runner') 'Capture-Installer.ps1'), [ref]$null, [ref]$errs)
         $errs | Should -HaveCount 0
     }
+    It 'ignores junk switch strings like the ones seen in Inno Setup binaries' {
+        $f = Join-Path $tmp 'inno-like.exe'
+        $b = New-Object System.Collections.Generic.List[byte]
+        $b.AddRange([byte[]](0x4D, 0x5A, 0x90, 0x00)); $b.AddRange([byte[]](1..200))
+        foreach ($junk in '-R=(`', '-h=n', '/X=<', '-r=vA', '/DIR="x:\dirname"', '/NORESTART')
+        {
+            $b.Add(0); $b.AddRange([System.Text.Encoding]::ASCII.GetBytes($junk)); $b.Add(0)
+        }
+        [System.IO.File]::WriteAllBytes($f, $b.ToArray())
+        $h = @(Get-PKSSwitchHints -Path $f).Switch
+        $h | Should -Contain '/NORESTART'
+        $h | Should -Contain '/DIR="x:\dirname"'
+        foreach ($junk in '-R=(`', '-h=n', '/X=<', '-r=vA') { $h | Should -Not -Contain $junk }
+    }
+    It 'plans the extraction by technology' {
+        $f = Join-Path $tmp 'inno-old.exe'
+        [System.IO.File]::WriteAllBytes($f, [byte[]](@(0x4D, 0x5A) + [System.Text.Encoding]::ASCII.GetBytes('xx Inno Setup Setup Data (6.0.5) yy')))
+        $p = Get-PKSExtractPlan -Path $f -Type InnoSetup
+        $p.Host[0].Tool | Should -Be 'innoextract'
+        $p.Sandbox[0].Arguments | Should -Match '/DIR="C:\\Cap\\Results\\Extract"'
+        $f2 = Join-Path $tmp 'inno-new.exe'
+        [System.IO.File]::WriteAllBytes($f2, [byte[]](@(0x4D, 0x5A) + [System.Text.Encoding]::ASCII.GetBytes('xx Inno Setup Setup Data (6.3.3) yy')))
+        Get-PKSInnoVersion -Path $f2 | Should -Be '6.3.3'
+        $p2 = Get-PKSExtractPlan -Path $f2 -Type InnoSetup
+        $p2.Host.Tool | Should -Not -Contain 'innoextract'
+        ($p2.Notes -join ' ') | Should -Match 'up to 6\.1'
+        (Get-PKSExtractPlan -Path $f -Type MSI).Host[0].Tool | Should -Be 'msiexec-admin'
+        (Get-PKSExtractPlan -Path $f -Type WixBurn).Sandbox[0].Arguments | Should -Be '-layout "C:\Cap\Results\Extract" /quiet'
+        (Get-PKSExtractPlan -Path $f -Type InstallShield).Sandbox[0].Arguments | Should -Be '/a /s /v"/qn TARGETDIR=\"C:\Cap\Results\Extract\""'
+        (Get-PKSExtractPlan -Path $f -Type AdvancedInstaller).Sandbox[0].Arguments | Should -Be '/extract:"C:\Cap\Results\Extract"'
+        $nsis = Get-PKSExtractPlan -Path $f -Type NSIS
+        $nsis.Host[0].Tool | Should -Be '7zip'
+        $nsis.Sandbox | Should -BeNullOrEmpty
+    }
     It 'reads the requested execution level from the manifest' {
         $f = Join-Path $tmp 'peruser.exe'
         $b = New-Object System.Collections.Generic.List[byte]

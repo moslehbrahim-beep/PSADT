@@ -162,6 +162,10 @@ if ($Scenario -eq 'Msi')
     $rec = $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, $null)
     $val = if ($rec) { $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 1) } else { '' }
     Assert-True ($val -eq 'hello') "Transform sets the property when applied (got '$val')"
+    $plan = Get-PKSExtractPlan -Path $msiPath -Type MSI
+    $x = Invoke-PKSHostExtraction -Plan $plan -Path $msiPath -Destination (Join-Path $WorkDir 'extract')
+    Write-Host "Extraction: $($x.Tool) $($x.Count) file(s) $($x.Log -join ' | ')"
+    Assert-True ($x.Ok -and $x.Tool -eq 'msiexec-admin' -and $x.Count -gt 5) 'MSI administrative extraction gives the files'
     [void]$v.GetType().InvokeMember('Close', 'InvokeMethod', $null, $v, $null)
     $v = $null; $rec = $null; $db = $null; $wi = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
 }

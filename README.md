@@ -129,6 +129,7 @@ In Packager Studio > Catalogue, search an app, select it, then click **Create PS
 Packager Studio > **Reverse engineer** (or *Not silent? Reverse engineer it* on the Analyze page), for setups that ignore every silent switch:
 
 - **Inspect**: what is packed inside (MSI, CAB, 7-Zip, ZIP, Inno/NSIS data, nested EXEs) and the switches the file itself mentions (help text).
+- **Extract (best method)**: picks the extractor for the technology - innoextract for Inno Setup up to 6.1 (free, downloaded once, SHA256 checked), `msiexec /a` for MSI, 7-Zip for NSIS / 7z / CAB / ZIP wrappers on this PC (read-only); WiX Burn `-layout`, InstallShield `/a` and `/x /b`, Advanced Installer `/extract:` and newer Inno Setup (silent install into a folder) run only in Windows Sandbox.
 - **How to unpack it**: extraction commands per technology (Burn `-layout`, InstallShield `/a` and `/r`, `innoextract`, Advanced Installer `/extract`...) and **Extract with 7-Zip** (read-only, nothing runs).
 - **Watch a manual install** in Windows Sandbox: you click through the setup; Studio records every command line (how the bootstrapper calls msiexec, with which properties), copies any MSI/CAB/MST dropped in TEMP before it is deleted, and lists what was installed (uninstall entry, services, shortcuts, folders, tasks).
 - **Probe silent switches** in Windows Sandbox: tries each switch until one installs without a click (a setup still waiting after the timeout is stopped).

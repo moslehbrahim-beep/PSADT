@@ -95,7 +95,7 @@ if (Test-Path -LiteralPath $logo)
     $ui.ImgLogo.Source = $bmp
     $window.Icon = $bmp
 }
-$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.4"
+$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.5"
 $window.Title = 'Packager Studio'
 #endregion
 
@@ -632,7 +632,37 @@ $ui.ReDrop.Add_PreviewDrop({ param($s, $e) $f = $e.Data.GetData([System.Windows.
 $ui.ReDrop.Add_PreviewDragOver({ param($s, $e) $e.Effects = 'Copy'; $e.Handled = $true })
 $ui.BtnAnReverse.Add_Click({ if ($script:LastInstaller) { Start-Reverse -Path $script:LastInstaller.FullName } else { Show-Page Reverse } })
 $ui.BtnReCopyCmd.Add_Click({ $sel = $ui.GridReExtract.SelectedItem; if ($sel) { Copy-Text $sel.Command 'Command' } else { Show-Error 'Select a method in the list.' } })
+function Show-HostExtraction($x, [string]$What)
+{
+    $ui.ReExtractResult.Text = "$What`n$($x.Count) file(s) in $($x.Folder)`n" + $(if ($x.Interesting) { "Interesting:`n  " + ($x.Interesting -join "`n  ") } else { 'No MSI / EXE / CAB inside.' })
+    Start-Process explorer.exe -ArgumentList "`"$($x.Folder)`""
+    if ($x.Msi) { $ui.TxtReMsi.Text = $x.Msi; Start-MsiInspect }
+}
 $ui.BtnReExtract.Add_Click({
+        $path = $ui.TxtReFile.Text.Trim('" ')
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Show-Error 'Pick the setup file first.'; return }
+        $type = if ($script:ReReport -and $script:ReReport.Info.FullName -eq $path) { $script:ReReport.Info.Type } else { $null }
+        $dest = Join-Path ([System.Environment]::GetFolderPath('UserProfile')) ("Downloads\PackagerStudio\Extract\{0}" -f [System.IO.Path]::GetFileNameWithoutExtension($path))
+        Start-Work -Status 'Extracting with the tool for this technology (read-only on this PC)...' -Params @{ Path = $path; Type = $type; Dest = $dest } -Work {
+            param($Path, $Type, $Dest)
+            $plan = Get-PKSExtractPlan -Path $Path -Type $Type
+            $res = if ($plan.Host) { Invoke-PKSHostExtraction -Plan $plan -Path $Path -Destination $Dest } else { [pscustomobject]@{ Ok = $false; Log = @() } }
+            [pscustomobject]@{ Plan = $plan; Result = $res }
+        } -OnDone {
+            param($r, $err)
+            if ($err) { Show-Error "Extraction failed: $err"; return }
+            $o = @($r)[0]; $plan = $o.Plan; $x = $o.Result
+            $head = (@("Technology: $($plan.Type)") + @($plan.Notes) + @($x.Log)) -join "`n"
+            if ($x.Ok) { Show-HostExtraction $x "$head`nExtracted with $($x.Tool)."; Set-Status "Extracted with $($x.Tool)."; return }
+            $ui.ReExtractResult.Text = $head
+            if (-not $plan.Sandbox) { Set-Status 'No extraction method worked - try "Watch a manual install" to catch what the setup unpacks.'; return }
+            $steps = ($plan.Sandbox | ForEach-Object { "  $($plan.FileName) $($_.Arguments)`n    $($_.Description)" }) -join "`n"
+            $answer = [System.Windows.MessageBox]::Show($window, "This technology extracts itself: the setup must run with these switches.`n`n$steps`n`nRun them in Windows Sandbox now? (the setup never runs on your PC)", 'Extract in Windows Sandbox', 'YesNo', 'Question')
+            if ($answer -ne 'Yes') { return }
+            Start-ReSandbox -Mode Extract -Switches @($plan.Sandbox | ForEach-Object Arguments)
+        }
+    })
+$ui.BtnRe7z.Add_Click({
         $path = $ui.TxtReFile.Text.Trim('" ')
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Show-Error 'Pick the setup file first.'; return }
         $sevenZip = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
@@ -674,18 +704,20 @@ $script:ReTimer.Add_Tick({
         $ui.ReCode.Text = $res.Code
         $ui.BtnReOpenPayload.IsEnabled = $true
         $msiFile = Get-ChildItem -LiteralPath $t.PayloadFolder -Filter *.msi -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
+        if (-not $msiFile -and $t.ExtractFolder) { $msiFile = Get-ChildItem -LiteralPath $t.ExtractFolder -Filter *.msi -Recurse -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1 }
         if ($msiFile) { $ui.TxtReMsi.Text = $msiFile.FullName; Start-MsiInspect }
-        $ui.ReStatus.Text = if ($t.Mode -eq 'Help') { "Help screens captured: $(@($cap.Help).Count) - read them below." } elseif ($t.Mode -eq 'Record' -and $res.AnswerFile) { "Answer file recorded: $($res.AnswerFile.Name) - the replay line is below." } elseif ($res.Winner) { "Found it: '$($res.Winner.Switches)' installs silently." } elseif ($res.Installed) { "Captured: $($res.Installed.DisplayName) $($res.Installed.DisplayVersion) installed - see the command lines and captured files." } else { 'Nothing was installed - see the attempts below.' }
+        if ($t.Mode -eq 'Extract' -and (Test-Path -LiteralPath $t.ExtractFolder)) { Start-Process explorer.exe -ArgumentList "`"$($t.ExtractFolder)`"" }
+        $ui.ReStatus.Text = if ($t.Mode -eq 'Extract') { if ($res.Extracted) { "Extracted in the sandbox with '$($res.Extracted.Switches)' - folder opened." } else { 'The setup did not extract anything - see the attempts below.' } } elseif ($t.Mode -eq 'Help') { "Help screens captured: $(@($cap.Help).Count) - read them below." } elseif ($t.Mode -eq 'Record' -and $res.AnswerFile) { "Answer file recorded: $($res.AnswerFile.Name) - the replay line is below." } elseif ($res.Winner) { "Found it: '$($res.Winner.Switches)' installs silently." } elseif ($res.Installed) { "Captured: $($res.Installed.DisplayName) $($res.Installed.DisplayVersion) installed - see the command lines and captured files." } else { 'Nothing was installed - see the attempts below.' }
         if ($res.UninstallWinner) { $ui.ReStatus.Text += "  Silent uninstall verified: $($res.UninstallWinner.Command)" }
         Set-Status "Sandbox $($t.Mode.ToLower()) finished. You can close the sandbox window."
     })
-function Start-ReSandbox([string]$Mode)
+function Start-ReSandbox([string]$Mode, [string[]]$Switches)
 {
     $path = $ui.TxtReFile.Text.Trim('" ')
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Show-Error 'Pick the setup file first.'; return }
     if (-not (Test-PKSSandboxAvailable)) { Show-Error "Windows Sandbox is not enabled on this PC.`n`nIn an elevated PowerShell run:`nEnable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All`n`nthen restart (Windows 11 Pro/Enterprise, virtualization on)."; return }
     if (Get-Process -Name WindowsSandbox, WindowsSandboxClient, WindowsSandboxRemoteSession -ErrorAction SilentlyContinue) { Show-Error 'A Windows Sandbox is already running - close it first.'; return }
-    $switches = @($ui.TxtReProbe.Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $switches = if ($Switches) { $Switches } else { @($ui.TxtReProbe.Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     if ($Mode -eq 'Probe' -and -not $switches) { Show-Error 'Type at least one switch to try (one per line).'; return }
     $timeout = 120; [void][int]::TryParse($ui.TxtReTimeout.Text, [ref]$timeout)
     $extra = @{}
@@ -697,7 +729,7 @@ function Start-ReSandbox([string]$Mode)
     }
     $script:ReSession = New-PKSCaptureSession -InstallerPath $path -Mode $Mode -Switches $switches -TimeoutSeconds ([System.Math]::Max($timeout, 20)) -NoNetwork:([bool]$ui.ChkReNoNet.IsChecked) -ProbeUninstall:([bool]$ui.ChkReUninstall.IsChecked) @extra
     $ui.GridReFindings.ItemsSource = $null; $ui.ReCode.Text = ''; $ui.BtnReOpenPayload.IsEnabled = $false
-    $ui.ReStatus.Text = if ($Mode -eq 'Capture') { 'Starting Windows Sandbox - when the setup opens there, click through it normally.' } elseif ($Mode -eq 'Record') { 'Starting Windows Sandbox - click through the setup choosing the options you want; your answers are recorded.' } elseif ($Mode -eq 'Help') { 'Starting Windows Sandbox - reading the help screens (/? /help -h --help).' } else { "Starting Windows Sandbox - trying $($switches.Count) switch combination(s), up to $timeout s each." }
+    $ui.ReStatus.Text = if ($Mode -eq 'Capture') { 'Starting Windows Sandbox - when the setup opens there, click through it normally.' } elseif ($Mode -eq 'Record') { 'Starting Windows Sandbox - click through the setup choosing the options you want; your answers are recorded.' } elseif ($Mode -eq 'Help') { 'Starting Windows Sandbox - reading the help screens (/? /help -h --help).' } elseif ($Mode -eq 'Extract') { 'Starting Windows Sandbox - the setup extracts itself into the Extract folder.' } else { "Starting Windows Sandbox - trying $($switches.Count) switch combination(s), up to $timeout s each." }
     Start-Process -FilePath $script:ReSession.WsbPath
     $script:ReTimer.Start()
 }

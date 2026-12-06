@@ -1619,7 +1619,7 @@ function Get-PKSSwitchHints
     $found.Values | Where-Object {
         $e = $_.Example
         $letters = ([regex]::Matches($e, '[A-Za-z ]')).Count
-        $e -eq $_.Switch -or ($e -match '\s' -and $letters / [System.Math]::Max($e.Length, 1) -ge 0.6 -and $e -match '^[\w\s\[\]\(\)/\-:=<>\.,|"''%\\!?*]+$')
+        ($e -eq $_.Switch -and ($_.Switch -notmatch '=' -or $_.Switch -match '=("?[A-Za-z]:\\|"?<\w+>|"\w)') -and $_.Switch -match '^(/|--?)[A-Za-z?]') -or ($e -match '\s' -and $letters / [System.Math]::Max($e.Length, 1) -ge 0.6 -and $e -match '^[\w\s\[\]\(\)/\-:=<>\.,|"''%\\!?*]+$')
     } | ForEach-Object {
         $strong = $_.Switch.Length -gt 2 -or $_.Example -match '(?i)silent|quiet|unattend|usage|options|install'
         $_ | Add-Member -NotePropertyName Confidence -NotePropertyValue $(if ($strong) { 'High' } else { 'Low' }) -PassThru
@@ -1907,6 +1907,23 @@ try
                 if ($new) { $help[-1].Text += "`n(!) '$sw' started a real install: $($new[0].DisplayName)"; break }
             }
         }
+        'Extract'
+        {
+            $dest = 'C:\Cap\Results\Extract'
+            New-Item -ItemType Directory -Path $dest -Force | Out-Null
+            foreach ($sw in $cfg.Switches)
+            {
+                Write-Progress2 "Extracting: $($cfg.FileName) $sw"
+                $t = Get-Date
+                $p = Start-Process -FilePath $installer -ArgumentList $sw -PassThru
+                $done = Wait-Tree $p $cfg.TimeoutSeconds
+                $windowText = if (-not $done) { Get-WindowText -ProcessIds (Get-LiveIds) } else { '' }
+                if (-not $done) { Stop-Tree }
+                $count = @(Get-ChildItem -LiteralPath $dest -Recurse -File -ErrorAction SilentlyContinue).Count
+                $attempts.Add([pscustomobject]@{ Switches = $sw; ExitCode = $(if ($done) { $p.ExitCode } else { $null }); Result = $(if ($count) { "EXTRACTED: $count file(s)" } elseif (-not $done) { "Hung after $($cfg.TimeoutSeconds) s (waiting for a click?)" } else { 'Exited, nothing extracted' }); Seconds = [int]((Get-Date) - $t).TotalSeconds; Windows = $windowText })
+                if ($count) { break }
+            }
+        }
         'Probe'
         {
             foreach ($sw in $cfg.Switches)
@@ -1935,7 +1952,7 @@ try
 
     # Silent uninstall: try the vendor's quiet string, then the uninstaller with common switches, until the entry disappears.
     $installed = @(Get-UninstallEntries | Where-Object { $k = $_.Key; -not ($before.Uninstall | Where-Object Key -EQ $k) }) | Select-Object -First 1
-    if ($installed -and $cfg.ProbeUninstall -and $cfg.Mode -ne 'Help')
+    if ($installed -and $cfg.ProbeUninstall -and $cfg.Mode -notin 'Help', 'Extract')
     {
         $candidates = New-Object System.Collections.Generic.List[object]
         if ($installed.WindowsInstaller -and $installed.Key -match '^\{') { $candidates.Add(@('msiexec.exe', "/x $($installed.Key) /qn /norestart")) }
@@ -2018,7 +2035,7 @@ function New-PKSCaptureSession
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][System.String]$InstallerPath,
-        [ValidateSet('Capture', 'Probe', 'Help', 'Record')][System.String]$Mode = 'Capture',
+        [ValidateSet('Capture', 'Probe', 'Help', 'Record', 'Extract')][System.String]$Mode = 'Capture',
         [System.String[]]$Switches = @(),
         [System.String]$Arguments = '',
         [int]$TimeoutSeconds = 120,
@@ -2054,7 +2071,7 @@ function New-PKSCaptureSession
     [System.IO.File]::WriteAllText($wsbPath, $wsb, (New-Object System.Text.UTF8Encoding($false)))
     [pscustomobject]@{
         Folder = $folder; WsbPath = $wsbPath; Mode = $Mode
-        ResultFile = (Join-Path $results 'capture.json'); ProgressFile = (Join-Path $results 'progress.txt'); PayloadFolder = (Join-Path $results 'Payload')
+        ResultFile = (Join-Path $results 'capture.json'); ProgressFile = (Join-Path $results 'progress.txt'); PayloadFolder = (Join-Path $results 'Payload'); ExtractFolder = (Join-Path $results 'Extract')
     }
 }
 
@@ -2085,6 +2102,7 @@ function ConvertFrom-PKSCapture
 
     $code = New-Object System.Collections.Generic.List[string]
     $winner = & $prop 'Attempts' | Where-Object { $_.Result -like 'INSTALLED silently*' } | Select-Object -First 1
+    $extracted = & $prop 'Attempts' | Where-Object { $_.Result -like 'EXTRACTED*' } | Select-Object -First 1
     $msiCalls = @(& $prop 'Processes' | Where-Object { $_.Name -match '^msiexec\.exe$' -and $_.CommandLine -match '(?i)/i\s|/package' })
     $capturedMsi = @(& $prop 'Payload' | Where-Object { $_.Name -match '(?i)\.msi$' } | Sort-Object SizeKB -Descending)
     $answer = @(& $prop 'Payload' | Where-Object { $_.Name -match '(?i)\.(iss|inf|properties)$' }) | Select-Object -First 1
@@ -2104,6 +2122,7 @@ function ConvertFrom-PKSCapture
         $code.Add("Start-ADTMsiProcess -Action Install -FilePath '$orig'$(if ($props) { " -AdditionalArgumentList '$($props -replace "'", "''")'" })")
         if (@(& $prop 'Payload' | Where-Object { $_.Name -match '(?i)\.cab$' }).Count) { $code.Add('# The MSI uses external .cab files (captured too): copy them next to the MSI in Files.') }
     }
+    if ($extracted -and $code.Count -eq 1) { $code.Add("# Extracted with: $($Capture.Installer) $($extracted.Switches) - see the Extract folder; package the MSI inside if there is one.") }
     if ($code.Count -eq 1) { $code.Add('# No silent switch found and no MSI captured - try "Capture help screens", "Record answer file", or the vendor documentation.') }
 
     $u = & $prop 'NewUninstall' | Select-Object -First 1
@@ -2130,7 +2149,7 @@ function ConvertFrom-PKSCapture
         $exe = & $prop 'MainExecutables' | Where-Object { $_.FileVersion } | Select-Object -First 1
         if ($exe) { $code.Add("File: $($exe.Path -replace '^C:\\Program Files \(x86\)', '%ProgramFiles(x86)%' -replace '^C:\\Program Files', '%ProgramFiles%')  version >= $($exe.FileVersion)") }
     }
-    [pscustomobject]@{ Findings = $f; Code = ($code -join "`r`n"); Winner = $winner; UninstallWinner = $unWinner; Installed = $u; AnswerFile = $answer }
+    [pscustomobject]@{ Findings = $f; Code = ($code -join "`r`n"); Extracted = $extracted; Winner = $winner; UninstallWinner = $unWinner; Installed = $u; AnswerFile = $answer }
 }
 #endregion
 
@@ -2429,6 +2448,161 @@ function Get-PKSRecordArguments
 }
 #endregion
 
+#region ------------------------------------------------------------ Reverse engineering: extraction by technology
+$Script:InnoExtract = @{
+    Url    = 'https://github.com/dscharrer/innoextract/releases/download/1.9/innoextract-1.9-windows.zip'
+    Sha256 = '6989342C9B026A00A72A38F23B62A8E6A22CC5DE69805CF47D68AC2FEC993065'
+    MaxInno = [version]'6.1.99'
+}
+
+function Get-PKSInnoVersion
+{
+    <#
+    .SYNOPSIS
+        Inno Setup version that built the installer (from the "Inno Setup Setup Data (x.y.z)" marker), or $null.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Path)
+    $s = Read-PKSFileSample -Path $Path
+    $m = [regex]::Match($s.Head + $s.Tail, 'Inno Setup Setup Data \((\d+\.\d+\.\d+)')
+    if ($m.Success) { return $m.Groups[1].Value } else { return $null }
+}
+
+function Get-PKSExtractPlan
+{
+    <#
+    .SYNOPSIS
+        Best extraction for the installer technology: read-only tools on this PC first, then switches that make the
+        setup extract itself - those run only in Windows Sandbox (C:\Cap\Results\Extract).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Path, [System.String]$Type)
+
+    if (-not $Type) { $Type = (Get-PKSInstallerInfo -Path $Path).Type }
+    $file = Split-Path -Path $Path -Leaf
+    $sb = 'C:\Cap\Results\Extract'
+    $host_ = New-Object System.Collections.Generic.List[object]
+    $sandbox = New-Object System.Collections.Generic.List[object]
+    $notes = New-Object System.Collections.Generic.List[string]
+    $h = { param($tool, $desc) $host_.Add([pscustomobject]@{ Tool = $tool; Description = $desc }) }
+    $s = { param($a, $desc) $sandbox.Add([pscustomobject]@{ Arguments = $a; Description = $desc }) }
+    switch ($Type)
+    {
+        'InnoSetup'
+        {
+            $v = Get-PKSInnoVersion -Path $Path
+            $supported = -not $v -or ([version]$v -le $Script:InnoExtract.MaxInno)
+            if ($v) { $notes.Add("Built with Inno Setup $v.") }
+            if ($supported) { & $h 'innoextract' 'innoextract reads the Inno archive (read-only) - files and folder structure.' }
+            else { $notes.Add("innoextract 1.9 reads Inno Setup up to 6.1 - this one is newer, so the sandbox installs it into a folder instead.") }
+            & $s "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOICONS /DIR=`"$sb`"" 'Silent install into the Extract folder (in the sandbox), gives the installed files.'
+        }
+        'MSI' { & $h 'msiexec-admin' 'Administrative image (msiexec /a): unpacks every file of the MSI, no custom actions run.' }
+        'WixBurn'
+        {
+            & $s "-layout `"$sb`" /quiet" 'Burn layout: every MSI and prerequisite of the bundle (may download them).'
+            & $h '7zip' '7-Zip sometimes opens the attached container.'
+        }
+        'InstallShield'
+        {
+            & $s "/a /s /v`"/qn TARGETDIR=\`"$sb\`"`"" 'Administrative install of the embedded MSI into the Extract folder.'
+            & $s "/s /x /b`"$sb`" /v`"/qn`"" 'Older InstallShield: extract the MSI and its cabs (/x /b).'
+            & $h '7zip' '7-Zip opens some InstallShield packages.'
+            $notes.Add('InstallShield also unpacks its MSI to %TEMP% during any run - the sandbox copies it.')
+        }
+        'AdvancedInstaller'
+        {
+            & $s "/extract:`"$sb`"" 'Advanced Installer bootstrapper extracts the MSI and files.'
+            & $s "/x `"$sb`"" 'Older Advanced Installer syntax.'
+        }
+        'SetupFactory' { & $h '7zip' '7-Zip opens some Setup Factory packages.'; $notes.Add('Setup Factory has no extract switch; use "Watch a manual install" to catch what it unpacks.') }
+        default { & $h '7zip' '7-Zip opens NSIS, 7-Zip self-extractors, CAB, ZIP, Squirrel and many wrappers (read-only).' }
+    }
+    if ($Type -notin 'MSI', 'NSIS', 'SevenZipSfx', 'Unknown', 'Squirrel', 'Wise', 'SetupFactory', 'WixBurn', 'InstallShield' -and -not ($host_ | Where-Object Tool -EQ '7zip')) { & $h '7zip' 'Fallback: 7-Zip (read-only).' }
+    [pscustomobject]@{ Type = $Type; FileName = $file; Host = $host_.ToArray(); Sandbox = $sandbox.ToArray(); Notes = $notes.ToArray() }
+}
+
+function Get-PKSInnoExtract
+{
+    <#
+    .SYNOPSIS
+        Path of innoextract.exe: downloaded once from the official GitHub release, SHA256 checked, kept per user.
+    #>
+    [CmdletBinding()]
+    param([System.String]$ToolsRoot = (Join-Path ([System.Environment]::GetFolderPath('LocalApplicationData')) 'PackagerStudio\Tools'))
+    $dir = Join-Path $ToolsRoot 'innoextract-1.9'
+    $exe = Join-Path $dir 'innoextract.exe'
+    if (Test-Path -LiteralPath $exe) { return $exe }
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $zip = Join-Path $dir 'innoextract.zip'
+    Invoke-WebRequest -Uri $Script:InnoExtract.Url -OutFile $zip -UseBasicParsing -UserAgent 'PackagerStudio'
+    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+    if ($hash -ne $Script:InnoExtract.Sha256) { Remove-Item -LiteralPath $zip -Force; throw "innoextract download rejected: SHA256 $hash does not match the expected release." }
+    Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+    Remove-Item -LiteralPath $zip -Force
+    if (-not (Test-Path -LiteralPath $exe)) { throw 'innoextract.exe not found in the downloaded archive.' }
+    return $exe
+}
+
+function Invoke-PKSHostExtraction
+{
+    <#
+    .SYNOPSIS
+        Runs the read-only extraction tools of a plan on this PC (innoextract, msiexec /a, 7-Zip) until one gives files.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)]$Plan, [Parameter(Mandatory = $true)][System.String]$Path, [Parameter(Mandatory = $true)][System.String]$Destination)
+
+    $log = New-Object System.Collections.Generic.List[string]
+    $used = $null
+    foreach ($step in $Plan.Host)
+    {
+        $target = Join-Path $Destination $step.Tool
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+        New-Item -ItemType Directory -Path $target -Force | Out-Null
+        try
+        {
+            switch ($step.Tool)
+            {
+                'innoextract'
+                {
+                    $ie = Get-PKSInnoExtract
+                    $out = & $ie --extract --output-dir $target --collisions rename $Path 2>&1 | Out-String
+                    $log.Add("innoextract (exit $LASTEXITCODE): $(($out -split "`n" | Select-Object -Last 3) -join ' ')")
+                }
+                'msiexec-admin'
+                {
+                    $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/a `"$Path`" /qn TARGETDIR=`"$target`" /l*v `"$Destination\msiexec-admin.log`"" -Wait -PassThru
+                    $log.Add("msiexec /a (exit $($p.ExitCode))")
+                }
+                '7zip'
+                {
+                    $sevenZip = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+                    if (-not $sevenZip) { $log.Add('7-Zip not installed on this PC - skipped.'); continue }
+                    $out = & $sevenZip x $Path "-o$target" -y 2>&1 | Out-String
+                    $log.Add("7-Zip (exit $LASTEXITCODE)")
+                }
+            }
+        }
+        catch { $log.Add("$($step.Tool) failed: $($_.Exception.Message)") }
+        $files = @(Get-ChildItem -LiteralPath $target -Recurse -File -ErrorAction SilentlyContinue)
+        if ($files.Count) { $used = $step.Tool; break }
+        Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $folder = if ($used) { Join-Path $Destination $used } else { $null }
+    $all = if ($folder) { @(Get-ChildItem -LiteralPath $folder -Recurse -File) } else { @() }
+    [pscustomobject]@{
+        Ok          = [bool]$used
+        Tool        = $used
+        Folder      = $folder
+        Count       = $all.Count
+        Msi         = ($all | Where-Object Extension -EQ '.msi' | Sort-Object Length -Descending | Select-Object -First 1 | ForEach-Object FullName)
+        Interesting = @($all | Where-Object { $_.Extension -in '.msi', '.mst', '.msp', '.cab', '.iss', '.exe', '.dll' } | Sort-Object Length -Descending | Select-Object -First 15 | ForEach-Object { "$($_.FullName.Substring($folder.Length + 1))  ($([math]::Round($_.Length / 1MB, 1)) MB)" })
+        Log         = @($log)
+    }
+}
+#endregion
+
 #region ------------------------------------------------------------ Logs & exit codes
 function Read-PKSCMTraceLog
 {
@@ -2670,4 +2844,4 @@ function Invoke-PKSAIAssist
 
 Export-ModuleMember -Function Get-PKSSwitchProfile, Get-PKSInstallerInfo, Get-PKSMsiProperty, New-PKSPsadtInstallLine, New-PKSPsadtUninstallLine,
 ConvertFrom-PKSYaml, Get-PKSWingetManifestUrl, Get-PKSWingetLatestVersion, Select-PKSLatestVersion, Get-PKSWingetManifest, Find-PKSWingetPackage, ConvertFrom-PKSWingetTable,
-Get-PKSPackagingAdvice, Get-PKSUninstallArguments, New-PKSPackageSpec, Get-PKSPackageInfo, Get-PKSPackageCommands, Test-PKSPackage, New-PKSReviewSheet, Test-PKSSandboxAvailable, Get-PKSSandboxRunnerScript, New-PKSSandboxTest, Read-PKSSandboxResult, Get-PKSPackageInventory, Get-PKSUpdateStatus, Set-PKSPackageWinGetId, Find-PKSEmbeddedPayload, Get-PKSSwitchHints, Get-PKSExtractionMethods, Get-PKSReverseReport, Get-PKSCaptureRunnerScript, New-PKSCaptureSession, ConvertFrom-PKSCapture, Get-PKSFileIdentity, Get-PKSCustomActionRisk, Get-PKSMsiDetails, ConvertTo-PKSMsiReport, ConvertFrom-PKSPropertyLines, New-PKSMsiTransform, Get-PKSRecordArguments, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist
+Get-PKSPackagingAdvice, Get-PKSUninstallArguments, New-PKSPackageSpec, Get-PKSPackageInfo, Get-PKSPackageCommands, Test-PKSPackage, New-PKSReviewSheet, Test-PKSSandboxAvailable, Get-PKSSandboxRunnerScript, New-PKSSandboxTest, Read-PKSSandboxResult, Get-PKSPackageInventory, Get-PKSUpdateStatus, Set-PKSPackageWinGetId, Find-PKSEmbeddedPayload, Get-PKSSwitchHints, Get-PKSExtractionMethods, Get-PKSReverseReport, Get-PKSCaptureRunnerScript, New-PKSCaptureSession, ConvertFrom-PKSCapture, Get-PKSFileIdentity, Get-PKSCustomActionRisk, Get-PKSMsiDetails, ConvertTo-PKSMsiReport, ConvertFrom-PKSPropertyLines, New-PKSMsiTransform, Get-PKSRecordArguments, Get-PKSInnoVersion, Get-PKSExtractPlan, Get-PKSInnoExtract, Invoke-PKSHostExtraction, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist
