@@ -314,24 +314,65 @@ $ui.BtnAppAi.Add_Click({
         Show-Page Ai
         if ($m) { $ui.TxtAiQuestion.Text = "How do I package $($m.Name) $($m.Version) for Intune with PSADT v4 (silent install, uninstall, detection, pitfalls)?" }
     })
-$ui.BtnDownload.Add_Click({
-        $a = $script:LastAdvice; $m = $script:LastManifest
-        if (-not $a -or -not $a.Installer.Url -or $a.Installer.Url -notmatch '^https://') { Show-Error 'No HTTPS download link for this installer.'; return }
-        $dest = Join-Path ([System.Environment]::GetFolderPath('UserProfile')) "Downloads\PackagerStudio\$($m.Id)\$($m.Version)\$($a.FileName)"
-        Start-Work -Status "Downloading $($a.FileName)..." -Params @{ Url = $a.Installer.Url; Sha = $a.Installer.Sha256; Dest = $dest } -Work {
-            param($Url, $Sha, $Dest)
-            New-Item -ItemType Directory -Path (Split-Path $Dest -Parent) -Force | Out-Null
-            Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing -UserAgent 'PackagerStudio'
-            $hash = (Get-FileHash -LiteralPath $Dest -Algorithm SHA256).Hash
-            [pscustomobject]@{ Path = $Dest; Hash = $hash; Ok = ($Sha -and $hash -eq $Sha.ToUpper()) }
-        } -OnDone {
-            param($r, $err)
-            if ($err) { Show-Error "Download failed: $err"; return }
-            $d = @($r)[0]
-            if ($d.Ok) { Set-Status "Downloaded and verified (SHA256 matches the catalogue): $($d.Path)" }
-            else { Show-Error "Downloaded, but the SHA256 does NOT match the catalogue. Do not use this file.`n$($d.Path)" }
-            Start-Process explorer.exe -ArgumentList "/select,`"$($d.Path)`""
+function Get-DownloadPath
+{
+    $a = $script:LastAdvice; $m = $script:LastManifest
+    Join-Path ([System.Environment]::GetFolderPath('UserProfile')) "Downloads\PackagerStudio\$($m.Id)\$($m.Version)\$($a.FileName)"
+}
+
+function Open-PackageWizard([string]$InstallerPath)
+{
+    $wizard = Join-Path $TemplateRoot 'New-ADTPackage-GUI.ps1'
+    if (-not (Test-Path -LiteralPath $wizard)) { Show-Error "Package wizard not found in $TemplateRoot - set the template folder in Settings."; return }
+    $spec = New-PKSPackageSpec -Manifest $script:LastManifest -Advice $script:LastAdvice -InstallerPath $InstallerPath -Architecture ([string]$ui.CmbArch.SelectedItem)
+    $specDir = Join-Path ([System.IO.Path]::GetTempPath()) 'PackagerStudio'
+    New-Item -ItemType Directory -Path $specDir -Force | Out-Null
+    $specFile = Join-Path $specDir ("spec-{0:yyyyMMdd-HHmmss}.json" -f (Get-Date))
+    $spec | ConvertTo-Json | Set-Content -LiteralPath $specFile -Encoding UTF8
+    $exe = (Get-Process -Id $PID).Path
+    Start-Process -FilePath $exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Minimized -File `"$wizard`" -PrefillFile `"$specFile`""
+    Set-Status "Package wizard opened, pre-filled for $($spec.AppName) $($spec.Version) - review the tabs, then click Create package."
+}
+
+function Start-InstallerDownload([switch]$ThenPackage)
+{
+    $a = $script:LastAdvice; $m = $script:LastManifest
+    if (-not $a -or -not $a.Installer.Url -or $a.Installer.Url -notmatch '^https://') { Show-Error 'No HTTPS download link for this installer.'; return }
+    $script:PackageAfterDownload = [bool]$ThenPackage
+    Start-Work -Status "Downloading $($a.FileName)..." -Params @{ Url = $a.Installer.Url; Sha = $a.Installer.Sha256; Dest = (Get-DownloadPath) } -Work {
+        param($Url, $Sha, $Dest)
+        New-Item -ItemType Directory -Path (Split-Path $Dest -Parent) -Force | Out-Null
+        Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing -UserAgent 'PackagerStudio'
+        $hash = (Get-FileHash -LiteralPath $Dest -Algorithm SHA256).Hash
+        [pscustomobject]@{ Path = $Dest; Hash = $hash; Ok = ($Sha -and $hash -eq $Sha.ToUpper()) }
+    } -OnDone {
+        param($r, $err)
+        if ($err) { Show-Error "Download failed: $err"; return }
+        $d = @($r)[0]
+        if (-not $d.Ok)
+        {
+            Remove-Item -LiteralPath $d.Path -Force -ErrorAction SilentlyContinue
+            Show-Error "The downloaded file's SHA256 does NOT match the catalogue - it was deleted. Do not package it."
+            return
         }
+        Set-Status "Downloaded and verified (SHA256 matches the catalogue): $($d.Path)"
+        if ($script:PackageAfterDownload) { Open-PackageWizard -InstallerPath $d.Path }
+        else { Start-Process explorer.exe -ArgumentList "/select,`"$($d.Path)`"" }
+    }
+}
+
+$ui.BtnDownload.Add_Click({ Start-InstallerDownload })
+$ui.BtnCreatePkg.Add_Click({
+        if (-not $script:LastAdvice -or -not $script:LastAdvice.Installer) { Show-Error 'Select an app in the WinGet results first.'; return }
+        $path = Get-DownloadPath
+        if (Test-Path -LiteralPath $path)
+        {
+            $expected = [string]$script:LastAdvice.Installer.Sha256
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            if ($expected -and $hash -ne $expected.ToUpper()) { Remove-Item -LiteralPath $path -Force; Start-InstallerDownload -ThenPackage; return }
+            Open-PackageWizard -InstallerPath $path
+        }
+        else { Start-InstallerDownload -ThenPackage }
     })
 #endregion
 

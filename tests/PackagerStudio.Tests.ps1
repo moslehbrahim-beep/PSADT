@@ -188,6 +188,33 @@ Folded: >-
             ($only.Results | Where-Object Source -like 'Chocolatey*').Status | Should -Be 'Not found'
             $only.Description | Should -BeNullOrEmpty
         }
+        It 'builds a package spec for the MSI (ProductCode detection and uninstall)' {
+            $a = Get-PKSPackagingAdvice -Manifest $m7 -Architecture x64
+            $path = Join-Path (Join-Path $tmp 'dl') '7z2409-x64.msi'
+            $spec = New-PKSPackageSpec -Manifest $m7 -Advice $a -InstallerPath $path
+            $spec.Vendor | Should -Be 'Igor Pavlov'
+            $spec.AppName | Should -Be '7-Zip'
+            $spec.Version | Should -Be '24.09'
+            $spec.InstallType | Should -Be 'MSI'
+            $spec.InstallFile | Should -Be '7z2409-x64.msi'
+            $spec.SourceFolder | Should -Be (Split-Path $path -Parent)
+            $spec.DetectionType | Should -Be 'MSI'
+            $spec.DetectionValue | Should -Be '{23170F69-40C1-2702-2409-000001000000}'
+            $spec.UninstallType | Should -Be 'MSI'
+            $spec.Context | Should -Be 'System'
+        }
+        It 'builds a package spec for an EXE (switches, name detection, uninstall switches)' {
+            $a = Get-PKSPackagingAdvice -Manifest $m7 -Architecture arm64
+            $spec = New-PKSPackageSpec -Manifest $m7 -Advice $a -InstallerPath (Join-Path $tmp '7z2409-arm64.exe')
+            $spec.Architecture | Should -Be 'ARM64'
+            $spec.InstallType | Should -Be 'EXE'
+            $spec.InstallArgs | Should -Be '/S'
+            $spec.DetectionType | Should -Be 'Name'
+            $spec.DetectionValue | Should -Be '7-Zip*'
+            $spec.DetectionVersion | Should -Be '24.09'
+            $spec.UninstallValue | Should -Be '7-Zip'
+            $spec.UninstallArgs | Should -Be '/S'
+        }
         It 'keeps going when sources fail' {
             $r = Invoke-PKSAppResearch -Name 'Nothing' -Providers @{ Evergreen = { throw 'No Evergreen app' }; Chocolatey = { @() }; GitHub = { throw 'x' } }
             $r.Latest | Should -BeNullOrEmpty

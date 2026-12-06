@@ -1,4 +1,4 @@
-# Company PSADT Template + Packaging Console
+﻿# Company PSADT Template + Packaging Console
 
 Built on the **official PSAppDeployToolkit 4.1.8** release (latest stable as of December 2026),
 downloaded from https://github.com/PSAppDeployToolkit/PSAppDeployToolkit/releases.
@@ -119,6 +119,10 @@ lists what went wrong, and a Remediation can report it for the whole fleet.
 
 The settings at the top of the module (`$Script:APTConfig`: log prefix, marker registry key, auto-marker on/off)
 are marked `EDIT ME`. Custom exit codes use the 70000–79999 range reserved for extensions.
+
+### Build a package from a catalogue app
+
+In Packager Studio > Catalogue, search an app, select it, then click **Create PSADT package**. Studio downloads the installer (SHA256 checked against the WinGet catalogue, the file is deleted if it does not match) and opens the package wizard with every field already filled in: vendor, app, version, architecture, context, source folder, installer, silent switches, detection (ProductCode or name + version) and uninstall. Review the tabs, then click **Create package**.
 
 ## 7. Packager Studio (desktop app for packagers)
 

@@ -130,6 +130,45 @@ Describe 'Packaging Console' {
         }
     }
 
+    Describe 'Pre-fill from Packager Studio' {
+        BeforeEach {
+            $dl = Join-Path ([System.IO.Path]::GetTempPath()) ('prefill-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dl | Out-Null
+            Set-Content -LiteralPath (Join-Path $dl '7z2606-x64.msi') -Value 'x'
+            Set-Content -LiteralPath (Join-Path $dl '7z2606-arm64.exe') -Value 'x'
+        }
+        AfterEach {
+            Remove-Item -LiteralPath $dl -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        It 'fills every tab for an MSI spec' {
+            Set-PrefillValues -Spec ([pscustomobject]@{
+                    Vendor = 'Igor Pavlov'; AppName = '7-Zip'; Version = '26.06'; Architecture = 'x64'; Context = 'System'
+                    SourceFolder = $dl; InstallType = 'MSI'; InstallFile = '7z2606-x64.msi'; InstallArgs = ''
+                    DetectionType = 'MSI'; DetectionValue = '{23170F69-40C1-2702-2606-000001000000}'; DetectionVersion = ''
+                    UninstallType = 'MSI'; UninstallValue = '{23170F69-40C1-2702-2606-000001000000}'; UninstallArgs = ''
+                })
+            Get-PackageName | Should -Be 'IgorPavlov_7-Zip_26.06_x64_FR_R1'
+            Get-InstallCode | Should -Be "Start-ADTMsiProcess -Action Install -FilePath '7z2606-x64.msi'"
+            Get-UninstallCode | Should -Be "Start-ADTMsiProcess -Action Uninstall -ProductCode '{23170F69-40C1-2702-2606-000001000000}'"
+            Get-DetectionCheck | Should -Match '23170F69-40C1-2702-2606-000001000000'
+            (Get-ParseErrors (New-DeploymentScript)).Count | Should -Be 0
+            Get-MockLog | Should -Match 'Pre-filled by Packager Studio'
+        }
+        It 'fills every tab for an EXE spec in user context' {
+            Set-PrefillValues -Spec ([pscustomobject]@{
+                    Vendor = 'Igor Pavlov'; AppName = '7-Zip'; Version = '26.06'; Architecture = 'ARM64'; Context = 'User'
+                    SourceFolder = $dl; InstallType = 'EXE'; InstallFile = '7z2606-arm64.exe'; InstallArgs = '/S'
+                    DetectionType = 'Name'; DetectionValue = '7-Zip*'; DetectionVersion = '26.06'
+                    UninstallType = 'Name'; UninstallValue = '7-Zip'; UninstallArgs = '/S'
+                })
+            $rbUser.Checked | Should -BeTrue
+            Get-InstallCode | Should -Be "Start-ADTProcess -FilePath '7z2606-arm64.exe' -ArgumentList '/S'"
+            (Get-UninstallCode) -split "`r`n" | Should -HaveCount 2
+            Get-DetectionCheck | Should -Match "displayName = '7-Zip\*'"
+            New-DeploymentScript | Should -Match 'RequireAdmin = \$false'
+        }
+    }
+
     Describe 'Generated Invoke-AppDeployToolkit.ps1' {
         BeforeEach {
             $txtVendor.Text = 'VideoLAN'; $txtAppName.Text = 'VLC media player'; $txtVersion.Text = '3.0.21'

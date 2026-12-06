@@ -289,7 +289,8 @@
                                     <TextBox x:Name="AdvCode" Style="{StaticResource Code}" Height="120"/>
                                     <TextBlock x:Name="AdvWarnings" TextWrapping="Wrap" Foreground="#B45309" Margin="0,8,0,0"/>
                                     <WrapPanel Margin="0,12,0,0">
-                                        <Button x:Name="BtnAdvCopy" Style="{StaticResource Primary}" Content="Copy code"/>
+                                        <Button x:Name="BtnCreatePkg" Style="{StaticResource Primary}" Content="Create PSADT package" ToolTip="Downloads the verified installer (if needed) and opens the package wizard with every field filled in"/>
+                                        <Button x:Name="BtnAdvCopy" Style="{StaticResource Secondary}" Content="Copy code"/>
                                         <Button x:Name="BtnDownload" Style="{StaticResource Secondary}" Content="Download installer (SHA256 checked)"/>
                                         <Button x:Name="BtnAppAi" Style="{StaticResource Secondary}" Content="Ask the AI about it"/>
                                     </WrapPanel>

@@ -322,6 +322,24 @@ function New-PKSPsadtInstallLine
     }
 }
 
+function Get-PKSUninstallArguments
+{
+    <#
+    .SYNOPSIS
+        Silent switches for the uninstaller of an EXE technology (used with Uninstall-ADTApplication -ApplicationType EXE).
+    #>
+    [CmdletBinding()]
+    param([System.String]$Type)
+    switch ($Type)
+    {
+        'InnoSetup' { return '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }
+        'NSIS' { return '/S' }
+        'SetupFactory' { return '/S' }
+        'WixBurn' { return '/uninstall /quiet /norestart' }
+        default { return $null }
+    }
+}
+
 function New-PKSPsadtUninstallLine
 {
     <#
@@ -336,14 +354,7 @@ function New-PKSPsadtUninstallLine
         return "Start-ADTMsiProcess -Action Uninstall -ProductCode '{$($ProductCode.Trim('{', '}').ToUpper())}'"
     }
     $name = if ($DisplayName) { $DisplayName.Replace("'", "''") } else { '<Display name in Programs and Features>' }
-    $exeArgs = switch ($Type)
-    {
-        'InnoSetup' { '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }
-        'NSIS' { '/S' }
-        'SetupFactory' { '/S' }
-        'WixBurn' { '/uninstall /quiet /norestart' }
-        default { $null }
-    }
+    $exeArgs = Get-PKSUninstallArguments -Type $Type
     if ($exeArgs) { return "Uninstall-ADTApplication -Name '$name' -NameMatch Contains -ApplicationType EXE -ArgumentList '$exeArgs'" }
     return "Uninstall-ADTApplication -Name '$name' -NameMatch Contains"
 }
@@ -1002,6 +1013,52 @@ function Invoke-PKSAppResearch
 }
 #endregion
 
+function New-PKSPackageSpec
+{
+    <#
+    .SYNOPSIS
+        Builds the spec that pre-fills the package wizard from a WinGet manifest, its packaging advice and the downloaded installer.
+
+    .OUTPUTS
+        Object with Vendor, AppName, Version, Architecture, Context, SourceFolder, InstallType, InstallFile, InstallArgs,
+        DetectionType/Value/Version, UninstallType/Value/Args - the fields of New-ADTPackage-GUI.ps1 -PrefillFile.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$Manifest,
+        [Parameter(Mandatory = $true)]$Advice,
+        [Parameter(Mandatory = $true)][System.String]$InstallerPath,
+        [System.String]$Architecture = 'x64'
+    )
+
+    $i = $Advice.Installer
+    $isMsi = $i.Type -in 'msi', 'wix' -or $InstallerPath -match '\.msi$'
+    $guid = '^\{?[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\}?$'
+    $hasProductCode = [System.String]$i.ProductCode -match $guid
+    $displayName = if ($i.DisplayName) { ($i.DisplayName -replace '\s+v?\d[\d\.]*.*$', '').Trim() } else { $Manifest.Name }
+    if (-not $displayName) { $displayName = $Manifest.Name }
+    $profileType = if ($isMsi) { 'MSI' } else { (Get-PKSSwitchProfile -Type $(if ($i.Type -eq 'exe' -and $i.NestedType) { $i.NestedType } else { $i.Type })).Type }
+
+    [pscustomobject]@{
+        Source           = 'Packager Studio'
+        Vendor           = [System.String]$Manifest.Publisher
+        AppName          = [System.String]$Manifest.Name
+        Version          = [System.String]$Manifest.Version
+        Architecture     = $(if ($i.Architecture -in 'x64', 'x86', 'arm64') { @{ x64 = 'x64'; x86 = 'x86'; arm64 = 'ARM64' }[$i.Architecture] } else { $Architecture })
+        Context          = $Advice.Context
+        SourceFolder     = (Split-Path -Path $InstallerPath -Parent)
+        InstallType      = $(if ($isMsi) { 'MSI' } else { 'EXE' })
+        InstallFile      = (Split-Path -Path $InstallerPath -Leaf)
+        InstallArgs      = $(if ($isMsi) { '' } elseif ($Advice.SilentSwitches -and $Advice.SilentSwitches -notmatch '<|\bor\b') { (@($Advice.SilentSwitches, $i.Custom) | Where-Object { $_ }) -join ' ' } else { '' })
+        DetectionType    = $(if ($hasProductCode) { 'MSI' } else { 'Name' })
+        DetectionValue   = $(if ($hasProductCode) { $i.ProductCode } else { "$displayName*" })
+        DetectionVersion = $(if ($hasProductCode) { '' } else { [System.String]$Manifest.Version })
+        UninstallType    = $(if ($hasProductCode) { 'MSI' } else { 'Name' })
+        UninstallValue   = $(if ($hasProductCode) { $i.ProductCode } else { $displayName })
+        UninstallArgs    = $(if ($hasProductCode) { '' } else { $u = Get-PKSUninstallArguments -Type $profileType; if ($u) { $u } elseif ($i.Silent) { [System.String]$i.Silent } else { '' } })
+    }
+}
+
 #region ------------------------------------------------------------ Logs & exit codes
 function Read-PKSCMTraceLog
 {
@@ -1243,4 +1300,4 @@ function Invoke-PKSAIAssist
 
 Export-ModuleMember -Function Get-PKSSwitchProfile, Get-PKSInstallerInfo, Get-PKSMsiProperty, New-PKSPsadtInstallLine, New-PKSPsadtUninstallLine,
 ConvertFrom-PKSYaml, Get-PKSWingetManifestUrl, Get-PKSWingetLatestVersion, Select-PKSLatestVersion, Get-PKSWingetManifest, Find-PKSWingetPackage, ConvertFrom-PKSWingetTable,
-Get-PKSPackagingAdvice, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist
+Get-PKSPackagingAdvice, Get-PKSUninstallArguments, New-PKSPackageSpec, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist

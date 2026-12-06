@@ -21,7 +21,10 @@
 #>
 
 [CmdletBinding()]
-param()
+param(
+    # JSON spec written by Packager Studio: the wizard opens with every field filled in, ready to review.
+    [string]$PrefillFile
+)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -776,6 +779,48 @@ function Test-Input
     return ,$errors
 }
 
+function Set-PrefillValues
+{
+    <#
+    .SYNOPSIS
+        Fills the wizard from a Packager Studio spec (object with Vendor, AppName, Version, Architecture, Language,
+        Context, SourceFolder, InstallType, InstallFile, InstallArgs, DetectionType, DetectionValue, DetectionVersion,
+        UninstallType, UninstallValue, UninstallArgs, Processes).
+    #>
+    param([Parameter(Mandatory = $true)]$Spec)
+
+    $get = { param($n) if ($Spec.PSObject.Properties[$n] -and $null -ne $Spec.$n) { [string]$Spec.$n } else { '' } }
+    $txtVendor.Text = & $get 'Vendor'
+    $txtAppName.Text = & $get 'AppName'
+    $txtVersion.Text = & $get 'Version'
+    if (& $get 'Architecture') { $cmbArch.Text = & $get 'Architecture' }
+    if (& $get 'Language') { $cmbLang.Text = & $get 'Language' }
+    if (& $get 'Processes') { $txtProcs.Text = & $get 'Processes' }
+    if ((& $get 'Context') -eq 'User') { $rbUser.Checked = $true; $rbSystem.Checked = $false } else { $rbSystem.Checked = $true; $rbUser.Checked = $false }
+
+    $txtSource.Text = & $get 'SourceFolder'
+    $isMsi = (& $get 'InstallType') -eq 'MSI'
+    $rbInstMsi.Checked = $isMsi; $rbInstExe.Checked = -not $isMsi
+    Update-FileLists
+    $cmbInstFile.Text = & $get 'InstallFile'
+    $txtInstArgs.Text = & $get 'InstallArgs'
+
+    $detType = & $get 'DetectionType'
+    $rbDetMsi.Checked = ($detType -eq 'MSI'); $rbDetName.Checked = ($detType -eq 'Name')
+    $rbDetFile.Checked = ($detType -eq 'File'); $rbDetReg.Checked = ($detType -eq 'Registry')
+    $txtDet1.Text = & $get 'DetectionValue'
+    $txtDet2.Text = & $get 'DetectionVersion'
+    $txtDet3.Text = ''
+
+    $unType = & $get 'UninstallType'
+    $rbUnMsi.Checked = ($unType -eq 'MSI'); $rbUnName.Checked = ($unType -eq 'Name'); $rbUnExe.Checked = ($unType -eq 'EXE')
+    Update-FileLists
+    $cmbUn1.Text = & $get 'UninstallValue'
+    $txtUn2.Text = & $get 'UninstallArgs'
+    Update-Previews
+    Write-Log "Pre-filled by Packager Studio: $(& $get 'Vendor') $(& $get 'AppName') $(& $get 'Version'). Review every tab, then click Create package."
+}
+
 function Invoke-CreatePackage
 {
     $errors = Test-Input
@@ -921,5 +966,10 @@ foreach ($c in $watch)
 
 Update-Previews
 Write-Log "Ready. Template: PSADT $PsadtVersion, company '$CompanyName'. Packages go to: $DefaultOutput"
+if ($PrefillFile -and (Test-Path -LiteralPath $PrefillFile))
+{
+    try { Set-PrefillValues -Spec (Get-Content -LiteralPath $PrefillFile -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    catch { Write-Log "Could not pre-fill from Packager Studio: $($_.Exception.Message)" }
+}
 [void]$form.ShowDialog()
 $form.Dispose()
