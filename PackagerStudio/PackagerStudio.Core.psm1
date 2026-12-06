@@ -2429,25 +2429,33 @@ function New-PKSMsiTransform
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ("pks-mst-{0}.msi" -f [guid]::NewGuid().ToString('N'))
     Copy-Item -LiteralPath $msi -Destination $work -Force
     (Get-Item -LiteralPath $work).IsReadOnly = $false
-    $call = { param($o, $n, $a) $o.GetType().InvokeMember($n, 'InvokeMethod', $null, $o, $a) }
+    # COM objects are passed raw (never through a script block or a PowerShell array of wrapped objects):
+    # Windows Installer rejects PSObject-wrapped databases with DISP_E_TYPEMISMATCH.
+    $bf = [System.Reflection.BindingFlags]::InvokeMethod
     $installer = New-Object -ComObject WindowsInstaller.Installer
     try
     {
-        $orig = & $call $installer 'OpenDatabase' @($msi, 0)
-        $copy = & $call $installer 'OpenDatabase' @($work, 1)
+        $argsOrig = New-Object 'object[]' 2; $argsOrig[0] = $msi; $argsOrig[1] = 0
+        $orig = [System.Management.Automation.PSObject]::AsPSObject($installer.GetType().InvokeMember('OpenDatabase', $bf, $null, $installer, $argsOrig)).BaseObject
+        $argsCopy = New-Object 'object[]' 2; $argsCopy[0] = $work; $argsCopy[1] = 1
+        $copy = [System.Management.Automation.PSObject]::AsPSObject($installer.GetType().InvokeMember('OpenDatabase', $bf, $null, $installer, $argsCopy)).BaseObject
         $existing = @(Invoke-PKSMsiQuery $copy 'SELECT `Property` FROM `Property`' 'Property' | ForEach-Object Property)
         foreach ($k in $Properties.Keys)
         {
             $v = [System.String]$Properties[$k]
             $sql = if ($existing -ccontains $k) { "UPDATE ``Property`` SET ``Value`` = '$v' WHERE ``Property`` = '$k'" } else { "INSERT INTO ``Property`` (``Property``, ``Value``) VALUES ('$k', '$v')" }
-            $view = & $call $copy 'OpenView' @($sql)
-            [void](& $call $view 'Execute' $null); [void](& $call $view 'Close' $null)
+            $sqlArgs = New-Object 'object[]' 1; $sqlArgs[0] = $sql
+            $view = [System.Management.Automation.PSObject]::AsPSObject($copy.GetType().InvokeMember('OpenView', $bf, $null, $copy, $sqlArgs)).BaseObject
+            [void]$view.GetType().InvokeMember('Execute', $bf, $null, $view, $null)
+            [void]$view.GetType().InvokeMember('Close', $bf, $null, $view, $null)
             [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($view)
         }
-        [void](& $call $copy 'Commit' $null)
+        [void]$copy.GetType().InvokeMember('Commit', $bf, $null, $copy, $null)
         if (Test-Path -LiteralPath $OutputPath) { Remove-Item -LiteralPath $OutputPath -Force }
-        [void](& $call $copy 'GenerateTransform' @($orig, $OutputPath))
-        [void](& $call $copy 'CreateTransformSummaryInfo' @($orig, $OutputPath, 0, 0))
+        $genArgs = New-Object 'object[]' 2; $genArgs[0] = $orig; $genArgs[1] = [System.String]$OutputPath
+        [void]$copy.GetType().InvokeMember('GenerateTransform', $bf, $null, $copy, $genArgs)
+        $sumArgs = New-Object 'object[]' 4; $sumArgs[0] = $orig; $sumArgs[1] = [System.String]$OutputPath; $sumArgs[2] = [int]0; $sumArgs[3] = [int]0
+        [void]$copy.GetType().InvokeMember('CreateTransformSummaryInfo', $bf, $null, $copy, $sumArgs)
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($copy)
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($orig)
     }
