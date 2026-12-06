@@ -138,14 +138,14 @@
                 </StackPanel>
                 <TextBlock DockPanel.Dock="Bottom" x:Name="TxtVersion" Foreground="#6B7686" FontSize="11" Margin="20,0,0,14" Text="PSADT 4.1.8"/>
                 <StackPanel>
-                    <RadioButton x:Name="NavHome" Style="{StaticResource NavButton}" Content="&#xE80F;   Home" FontFamily="Segoe MDL2 Assets, Segoe UI" IsChecked="True"/>
-                    <RadioButton x:Name="NavAnalyze" Style="{StaticResource NavButton}" Content="&#xE721;   Analyze installer" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
-                    <RadioButton x:Name="NavCatalog" Style="{StaticResource NavButton}" Content="&#xE774;   App catalogue" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
-                    <RadioButton x:Name="NavAi" Style="{StaticResource NavButton}" Content="&#xE99A;   AI assistant" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
-                    <RadioButton x:Name="NavScripts" Style="{StaticResource NavButton}" Content="&#xE943;   Script library" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
-                    <RadioButton x:Name="NavLogs" Style="{StaticResource NavButton}" Content="&#xE9D9;   Logs &amp; exit codes" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
-                    <RadioButton x:Name="NavPackage" Style="{StaticResource NavButton}" Content="&#xE7B8;   New package" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
-                    <RadioButton x:Name="NavSettings" Style="{StaticResource NavButton}" Content="&#xE713;   Settings" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
+                    <RadioButton x:Name="NavHome" Style="{StaticResource NavButton}" IsChecked="True"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE80F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Home" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavAnalyze" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Analyze installer" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavCatalog" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="App catalogue" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavAi" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE99A;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="AI assistant" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavScripts" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE943;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Script library" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavLogs" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Logs &amp; exit codes" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavPackage" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7B8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="New package" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavSettings" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Settings" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -194,7 +194,7 @@
                     <TextBlock Style="{StaticResource Sub}" Text="Drop a setup file here. Packager Studio identifies the technology and suggests the silent switches and the PSADT v4 code. Nothing is sent over the network."/>
                     <Border x:Name="DropZone" AllowDrop="True" Background="White" BorderBrush="#AEB8C5" BorderThickness="2" CornerRadius="10" Padding="22" Margin="0,0,0,14">
                         <StackPanel HorizontalAlignment="Center">
-                            <TextBlock Text="&#xE896;" FontFamily="Segoe MDL2 Assets" FontSize="30" HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
+                            <TextBlock Text="&#xE896;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="30" HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
                             <TextBlock Text="Drop an .msi / .exe / .msix here" FontSize="15" HorizontalAlignment="Center" Margin="0,8,0,8"/>
                             <Button x:Name="BtnBrowseInstaller" Style="{StaticResource Primary}" Content="Browse..." HorizontalAlignment="Center" Margin="0"/>
                         </StackPanel>
