@@ -1701,6 +1701,7 @@ function Get-PKSReverseReport
     $summary = New-Object System.Collections.Generic.List[string]
     $summary.Add("Technology: $($info.TypeName)$(if ($info.Evidence) { " ($($info.Evidence))" })")
     if ($payloads | Where-Object Payload -EQ 'MSI / OLE package') { $summary.Add('An MSI is packed inside: extracting it is usually the cleanest package.') }
+    if ($info.Type -eq 'InstallShield') { $isk = Get-PKSInstallShieldKind -Path $Path; $summary.Add("InstallShield project: $($isk.Kind). $($isk.Advice)") }
     if ($info.Type -eq 'Unknown') { $summary.Add('Unknown technology: use the switch hints, then "Probe silent switches" in Windows Sandbox.') }
     foreach ($n in $identity.Notes) { $summary.Add($n) }
     [pscustomobject]@{
@@ -1885,6 +1886,7 @@ Write-Progress2 'Taking the "before" snapshot'
 $before = Get-Snapshot
 $script:baseline = @{}; Get-CimInstance Win32_Process | ForEach-Object { $script:baseline[[int]$_.ProcessId] = $true }
 $script:t0 = Get-Date
+$installed = $null
 try
 {
     switch ($cfg.Mode)
@@ -1950,9 +1952,24 @@ try
         }
     }
 
+    if ($cfg.Mode -eq 'Record' -and $cfg.RecordUninstall)
+    {
+        $recInstalled = @(Get-UninstallEntries | Where-Object { $k = $_.Key; -not ($before.Uninstall | Where-Object Key -EQ $k) }) | Select-Object -First 1
+        if ($recInstalled -and $recInstalled.UninstallString)
+        {
+            Write-Progress2 'Now record the UNINSTALL: click through the uninstall dialogs the way they should be answered'
+            $exe, $a0 = Split-CommandLine $recInstalled.UninstallString
+            $p = Start-Process -FilePath $exe -ArgumentList ("$a0 /r /f1`"C:\Cap\Results\Payload\uninstall.iss`"").Trim() -PassThru
+            [void](Wait-Tree $p 0)
+            $gone = -not (Get-UninstallEntries | Where-Object Key -EQ $recInstalled.Key)
+            $uninstallAttempts.Add([pscustomobject]@{ Command = "$exe $a0 /r /f1 uninstall.iss"; ExitCode = $p.ExitCode; Seconds = 0; Windows = ''; Result = $(if ($gone) { 'Uninstall recorded (app removed)' } else { 'Uninstall recorded, but the app is still listed' }) })
+            $installed = $recInstalled
+        }
+    }
     # Silent uninstall: try the vendor's quiet string, then the uninstaller with common switches, until the entry disappears.
-    $installed = @(Get-UninstallEntries | Where-Object { $k = $_.Key; -not ($before.Uninstall | Where-Object Key -EQ $k) }) | Select-Object -First 1
-    if ($installed -and $cfg.ProbeUninstall -and $cfg.Mode -notin 'Help', 'Extract')
+    $installedNow = @(Get-UninstallEntries | Where-Object { $k = $_.Key; -not ($before.Uninstall | Where-Object Key -EQ $k) }) | Select-Object -First 1
+    if ($installedNow) { $installed = $installedNow }
+    if ($installedNow -and $cfg.ProbeUninstall -and $cfg.Mode -notin 'Help', 'Extract')
     {
         $candidates = New-Object System.Collections.Generic.List[object]
         if ($installed.WindowsInstaller -and $installed.Key -match '^\{') { $candidates.Add(@('msiexec.exe', "/x $($installed.Key) /qn /norestart")) }
@@ -2004,6 +2021,7 @@ foreach ($l in 'C:\Windows\Logs', "$env:TEMP", 'C:\Windows\Temp') { Get-ChildIte
     Mode              = $cfg.Mode
     Installer         = $cfg.FileName
     Replay            = $cfg.Replay
+    RecordType        = $cfg.RecordType
     Finished          = (Get-Date -Format 'yyyy-MM-dd HH:mm')
     Attempts          = $attempts
     UninstallAttempts = $uninstallAttempts
@@ -2042,6 +2060,8 @@ function New-PKSCaptureSession
         [int]$HelpSeconds = 12,
         [switch]$ProbeUninstall,
         [System.String]$Replay = '',
+        [System.String]$RecordType = '',
+        [switch]$RecordUninstall,
         [System.String]$WorkRoot = (Join-Path ([System.IO.Path]::GetTempPath()) 'PackagerStudio\Capture'),
         [switch]$NoNetwork
     )
@@ -2053,7 +2073,7 @@ function New-PKSCaptureSession
     New-Item -ItemType Directory -Path $runner, $results -Force | Out-Null
     $utf8 = New-Object System.Text.UTF8Encoding($true)
     [System.IO.File]::WriteAllText((Join-Path $runner 'Capture-Installer.ps1'), (Get-PKSCaptureRunnerScript), $utf8)
-    [ordered]@{ Mode = $Mode; FileName = $file.Name; Switches = @($Switches | Where-Object { $_ }); Arguments = $Arguments; TimeoutSeconds = $TimeoutSeconds; HelpSeconds = $HelpSeconds; ProbeUninstall = [bool]$ProbeUninstall; Replay = $Replay } |
+    [ordered]@{ Mode = $Mode; FileName = $file.Name; Switches = @($Switches | Where-Object { $_ }); Arguments = $Arguments; TimeoutSeconds = $TimeoutSeconds; HelpSeconds = $HelpSeconds; ProbeUninstall = [bool]$ProbeUninstall; Replay = $Replay; RecordType = $RecordType; RecordUninstall = [bool]$RecordUninstall } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runner 'capture.json') -Encoding UTF8
     $esc = { param($p) [System.Security.SecurityElement]::Escape($p) }
     $wsb = @(
@@ -2107,6 +2127,17 @@ function ConvertFrom-PKSCapture
     $capturedMsi = @(& $prop 'Payload' | Where-Object { $_.Name -match '(?i)\.msi$' } | Sort-Object SizeKB -Descending)
     $answer = @(& $prop 'Payload' | Where-Object { $_.Name -match '(?i)\.(iss|inf|properties)$' }) | Select-Object -First 1
     $code.Add('## Install')
+    $uFirst = & $prop 'NewUninstall' | Select-Object -First 1
+    $isRecord = $Capture.PSObject.Properties['RecordType'] -and $Capture.RecordType -eq 'InstallShield' -and (& $prop 'Payload' | Where-Object { $_.Name -ieq 'setup.iss' })
+    if ($isRecord)
+    {
+        $hasUnIss = [bool](& $prop 'Payload' | Where-Object { $_.Name -ieq 'uninstall.iss' })
+        $code.Clear()
+        $code.Add('# Copy setup.iss' + $(if ($hasUnIss) { ' and uninstall.iss' }) + " (Open captured files) next to $($Capture.Installer) in Files.")
+        $code.Add((Get-PKSInstallShieldScript -FileName $Capture.Installer -AppName $(if ($uFirst) { $uFirst.DisplayName } else { [System.IO.Path]::GetFileNameWithoutExtension($Capture.Installer) }) -UninstallString $(if ($uFirst -and $hasUnIss) { $uFirst.UninstallString } else { '' })))
+        if ($uFirst) { $code.Add(''); $code.Add('## Detection'); $code.Add("Programs list name: '$($uFirst.DisplayName)*'  version >= $($uFirst.DisplayVersion)") }
+        return [pscustomobject]@{ Findings = $f; Code = ($code -join "`r`n"); Extracted = $null; Winner = $null; UninstallWinner = $null; Installed = $uFirst; AnswerFile = (& $prop 'Payload' | Where-Object { $_.Name -ieq 'setup.iss' } | Select-Object -First 1) }
+    }
     if ($Capture.PSObject.Properties['Replay'] -and $Capture.Replay -and $answer)
     {
         $code.Add("# Recorded answer file: copy $($answer.Name) (Open captured files) next to $($Capture.Installer) in Files")
@@ -2505,6 +2536,13 @@ function Get-PKSExtractPlan
         }
         'InstallShield'
         {
+            $isk = Get-PKSInstallShieldKind -Path $Path
+            $notes.Add("InstallShield project: $($isk.Kind). $($isk.Advice)")
+            if ($isk.Kind -eq 'InstallScript')
+            {
+                & $h '7zip' '7-Zip opens some InstallScript packages (data1.cab / data1.hdr inside).'
+                break
+            }
             & $s "/a /s /v`"/qn TARGETDIR=\`"$sb\`"`"" 'Administrative install of the embedded MSI into the Extract folder.'
             & $s "/s /x /b`"$sb`" /v`"/qn`"" 'Older InstallShield: extract the MSI and its cabs (/x /b).'
             & $h '7zip' '7-Zip opens some InstallShield packages.'
@@ -2600,6 +2638,109 @@ function Invoke-PKSHostExtraction
         Interesting = @($all | Where-Object { $_.Extension -in '.msi', '.mst', '.msp', '.cab', '.iss', '.exe', '.dll' } | Sort-Object Length -Descending | Select-Object -First 15 | ForEach-Object { "$($_.FullName.Substring($folder.Length + 1))  ($([math]::Round($_.Length / 1MB, 1)) MB)" })
         Log         = @($log)
     }
+}
+#endregion
+
+#region ------------------------------------------------------------ InstallShield (InstallScript) support
+function Get-PKSInstallShieldKind
+{
+    <#
+    .SYNOPSIS
+        Which InstallShield project an EXE is: BasicMSI (MSI inside), InstallScriptMSI (MSI + InstallScript) or InstallScript (no MSI - answer file only).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Path)
+
+    $s = Read-PKSFileSample -Path $Path
+    $text = $s.Head + $s.Tail
+    $wide = ($text -replace '\x00', '')
+    $ole = -join ([char[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1))
+    $oleAt = $text.IndexOf($ole, [System.StringComparison]::Ordinal)
+    $hasMsi = ($oleAt -gt 0) -or ($wide -match '(?i)PackageName\s*=\s*[^\r\n]+\.msi|MsiVersion\s*=')
+    $hasScript = $wide -match '(?i)setup\.inx|data1\.hdr|ISRT\.dll|_IsRes\.dll|layout\.bin|ISScript|ikernel'
+    $kind = if ($hasMsi -and $hasScript) { 'InstallScriptMSI' } elseif ($hasMsi) { 'BasicMSI' } elseif ($hasScript) { 'InstallScript' } else { 'Unknown' }
+    $advice = switch ($kind)
+    {
+        'BasicMSI' { 'Basic MSI: /s /v"/qn" works, or extract the MSI (/a, or catch it in %TEMP%) and deploy the MSI directly.' }
+        'InstallScriptMSI' { 'InstallScript MSI: try /s /v"/qn" first; if dialogs still appear, record an answer file (/r) - or extract the MSI and pass its properties.' }
+        'InstallScript' { 'Pure InstallScript (no MSI): it only installs silently with a recorded answer file. Use "Record answer file" - it records the uninstall too.' }
+        default { 'Kind not visible in the file (compressed). Run "Watch a manual install": if msiexec appears it is MSI-based, otherwise InstallScript.' }
+    }
+    [pscustomobject]@{ Kind = $kind; HasMsi = $hasMsi; HasInstallScript = $hasScript; Advice = $advice }
+}
+
+function Get-PKSInstallShieldResultCode
+{
+    <#
+    .SYNOPSIS
+        Meaning of the ResultCode written by InstallShield in the /f2 log (silent installs return 0 even when they fail).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][int]$Code)
+    $map = @{
+        0 = 'Success.'; -1 = 'General error.'; -2 = 'Invalid mode.'
+        -3 = 'Required data not found in the .iss file: a dialog appeared that was not recorded (existing version, missing prerequisite, other language) - record again in the same situation.'
+        -4 = 'Not enough memory.'; -5 = 'File does not exist.'; -6 = 'Cannot write to the response file.'; -7 = 'Unable to write to the log file (/f2 path).'
+        -8 = 'Invalid path to the .iss file (/f1 must be a full path).'; -9 = 'Not a valid list type.'; -10 = 'Data type is invalid.'; -11 = 'Unknown error during setup.'
+        -12 = 'Dialogs are out of order: the setup took another path than when it was recorded.'; -51 = 'Cannot create the specified folder.'; -52 = 'Cannot access the specified file or folder.'; -53 = 'Invalid option selected.'
+    }
+    if ($map.ContainsKey($Code)) { return $map[$Code] } else { return "Unknown ResultCode $Code." }
+}
+
+function ConvertTo-PKSEnvPath
+{
+    # C:\Program Files (x86)\... -> ${env:ProgramFiles(x86)}\...  (for double-quoted PowerShell strings)
+    param([System.String]$Path)
+    $Path -replace '^(?i)C:\\Program Files \(x86\)', '${env:ProgramFiles(x86)}' -replace '^(?i)C:\\Program Files', '$env:ProgramFiles' -replace '^(?i)C:\\ProgramData', '$env:ProgramData' -replace '^(?i)C:\\Windows', '$env:SystemRoot'
+}
+
+function Get-PKSInstallShieldScript
+{
+    <#
+    .SYNOPSIS
+        PSADT v4 install/uninstall code for an InstallScript setup replayed with answer files, checking ResultCode in the /f2 log.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][System.String]$FileName,
+        [System.String]$AppName = 'App',
+        [System.String]$UninstallString,
+        [System.String]$InstallIss = 'setup.iss',
+        [System.String]$UninstallIss = 'uninstall.iss'
+    )
+
+    $safe = ($AppName -replace '[^\w\-]', '_').Trim('_'); if (-not $safe) { $safe = 'App' }
+    $check = {
+        param($log)
+        @(
+            "for (`$i = 0; `$i -lt 60 -and -not (Select-String -LiteralPath $log -Pattern '^ResultCode=' -ErrorAction SilentlyContinue); `$i++) { Start-Sleep -Seconds 1 }   # log is written when setup really ends"
+            "`$rc = Select-String -LiteralPath $log -Pattern '^ResultCode=(-?\d+)' -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { `$_.Matches[0].Groups[1].Value }"
+            "if (`"`$rc`" -ne '0') { throw `"InstallShield ResultCode=`$rc (see `$isLog). -3 = a dialog is missing from the .iss, -12 = dialogs in another order, -8 = wrong .iss path.`" }"
+        )
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("## Install - InstallScript replayed with $InstallIss (copy it next to $FileName in Files)")
+    $lines.Add("# InstallShield returns 0 even when it fails: the real result is ResultCode= in the /f2 log.")
+    $lines.Add("`$isLog = Join-Path `$env:TEMP '${safe}_install.log'")
+    $lines.Add("Start-ADTProcess -FilePath '$FileName' -ArgumentList `"/s /f1```"`$(`$adtSession.DirFiles)\$InstallIss```" /f2```"`$isLog```"`"")
+    foreach ($l in & $check '$isLog') { $lines.Add($l) }
+    $lines.Add('')
+    $lines.Add("## Uninstall - replayed with $UninstallIss")
+    if ($UninstallString -and $UninstallString -match '^\s*"?([^"]+?\.exe)"?\s*(.*)$')
+    {
+        $exe = ConvertTo-PKSEnvPath $Matches[1]
+        $uArgs = ($Matches[2] -replace '(?i)\s*/s\b|\s*/f1\S*|\s*/f2\S*', '').Trim()
+        if ($uArgs -notmatch '(?i)-runfromtemp') { $uArgs = ("-runfromtemp $uArgs").Trim() }
+        $lines.Add("`$isLog = Join-Path `$env:TEMP '${safe}_uninstall.log'")
+        $lines.Add("Start-ADTProcess -FilePath `"$exe`" -ArgumentList `"$uArgs /s /f1```"`$(`$adtSession.DirFiles)\$UninstallIss```" /f2```"`$isLog```"`"")
+        foreach ($l in & $check '$isLog') { $lines.Add($l) }
+    }
+    else
+    {
+        $lines.Add("# Uninstall string not captured - run 'Record answer file' again (it records the uninstall after the install).")
+        $lines.Add("Uninstall-ADTApplication -Name '$($AppName -replace "'", "''")' -ApplicationType EXE")
+    }
+    return ($lines -join "`r`n")
 }
 #endregion
 
@@ -2844,4 +2985,4 @@ function Invoke-PKSAIAssist
 
 Export-ModuleMember -Function Get-PKSSwitchProfile, Get-PKSInstallerInfo, Get-PKSMsiProperty, New-PKSPsadtInstallLine, New-PKSPsadtUninstallLine,
 ConvertFrom-PKSYaml, Get-PKSWingetManifestUrl, Get-PKSWingetLatestVersion, Select-PKSLatestVersion, Get-PKSWingetManifest, Find-PKSWingetPackage, ConvertFrom-PKSWingetTable,
-Get-PKSPackagingAdvice, Get-PKSUninstallArguments, New-PKSPackageSpec, Get-PKSPackageInfo, Get-PKSPackageCommands, Test-PKSPackage, New-PKSReviewSheet, Test-PKSSandboxAvailable, Get-PKSSandboxRunnerScript, New-PKSSandboxTest, Read-PKSSandboxResult, Get-PKSPackageInventory, Get-PKSUpdateStatus, Set-PKSPackageWinGetId, Find-PKSEmbeddedPayload, Get-PKSSwitchHints, Get-PKSExtractionMethods, Get-PKSReverseReport, Get-PKSCaptureRunnerScript, New-PKSCaptureSession, ConvertFrom-PKSCapture, Get-PKSFileIdentity, Get-PKSCustomActionRisk, Get-PKSMsiDetails, ConvertTo-PKSMsiReport, ConvertFrom-PKSPropertyLines, New-PKSMsiTransform, Get-PKSRecordArguments, Get-PKSInnoVersion, Get-PKSExtractPlan, Get-PKSInnoExtract, Invoke-PKSHostExtraction, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist
+Get-PKSPackagingAdvice, Get-PKSUninstallArguments, New-PKSPackageSpec, Get-PKSPackageInfo, Get-PKSPackageCommands, Test-PKSPackage, New-PKSReviewSheet, Test-PKSSandboxAvailable, Get-PKSSandboxRunnerScript, New-PKSSandboxTest, Read-PKSSandboxResult, Get-PKSPackageInventory, Get-PKSUpdateStatus, Set-PKSPackageWinGetId, Find-PKSEmbeddedPayload, Get-PKSSwitchHints, Get-PKSExtractionMethods, Get-PKSReverseReport, Get-PKSCaptureRunnerScript, New-PKSCaptureSession, ConvertFrom-PKSCapture, Get-PKSFileIdentity, Get-PKSCustomActionRisk, Get-PKSMsiDetails, ConvertTo-PKSMsiReport, ConvertFrom-PKSPropertyLines, New-PKSMsiTransform, Get-PKSRecordArguments, Get-PKSInnoVersion, Get-PKSExtractPlan, Get-PKSInnoExtract, Invoke-PKSHostExtraction, Get-PKSInstallShieldKind, Get-PKSInstallShieldResultCode, Get-PKSInstallShieldScript, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist

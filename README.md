@@ -140,6 +140,14 @@ Packager Studio > **Reverse engineer** (or *Not silent? Reverse engineer it* on 
 - **MSI inspector & transform**: custom actions with risk (VBScript, EXE, error actions, UI-only actions skipped by /qn), launch conditions, features, public properties - and a transform (.mst) with your property values (the MSI is never modified).
 - Result: ready-to-copy PSADT install / uninstall / detection code. The setup never runs on your own PC.
 
+### InstallShield setups without MSI (InstallScript)
+
+Reverse engineer detects the InstallShield project kind: **Basic MSI** (`/s /v"/qn"` or extract the MSI), **InstallScript MSI**, or **pure InstallScript** (no MSI - silent only with a recorded answer file).
+
+For InstallScript, **Record answer file** (with *Record the uninstall too*) runs in Windows Sandbox: you click through the install (`setup.iss`), then the uninstall (`uninstall.iss`). Studio generates the PSADT code: install `/s /f1"<Files>\setup.iss" /f2"<log>"`, uninstall through `InstallShield Installation Information\{GUID}\setup.exe -runfromtemp -removeonly /s /f1"<Files>\uninstall.iss"`, and a check of `ResultCode=` in the log - InstallShield returns 0 even when it fails (-3 = a dialog missing from the .iss, -12 = dialogs in another order).
+
+Tip: record in the same situation as the target PCs (no previous version installed, same language, prerequisites present) - a dialog that was not recorded makes the silent install fail with -3.
+
 ### Check & test a package
 
 Packager Studio > **Check & test**: pick a package from your Packages folder (or Browse).

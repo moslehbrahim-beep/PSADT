@@ -557,6 +557,53 @@ Describe 'Reverse engineering of stubborn installers' {
         $nsis.Host[0].Tool | Should -Be '7zip'
         $nsis.Sandbox | Should -BeNullOrEmpty
     }
+    It 'tells the three kinds of InstallShield apart' {
+        $mk = {
+            param($n, [string[]]$strings, [switch]$Ole)
+            $b = New-Object System.Collections.Generic.List[byte]
+            $b.AddRange([byte[]](0x4D, 0x5A, 0x90, 0x00)); $b.AddRange([byte[]](1..200))
+            if ($Ole) { $b.AddRange([byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1)) }
+            foreach ($s in $strings) { $b.AddRange([System.Text.Encoding]::Unicode.GetBytes($s)) }
+            $f = Join-Path $tmp $n
+            [System.IO.File]::WriteAllBytes($f, $b.ToArray())
+            $f
+        }
+        $script1 = & $mk 'is-script.exe' 'data1.hdr', 'setup.inx', 'ISRT.dll'
+        (Get-PKSInstallShieldKind -Path $script1).Kind | Should -Be 'InstallScript'
+        (Get-PKSInstallShieldKind -Path (& $mk 'is-scriptmsi.exe' 'setup.inx' -Ole)).Kind | Should -Be 'InstallScriptMSI'
+        (Get-PKSInstallShieldKind -Path (& $mk 'is-basic.exe' '[Startup]', 'PackageName=Vendor App.msi')).Kind | Should -Be 'BasicMSI'
+        (Get-PKSInstallShieldKind -Path (& $mk 'is-none.exe' 'nothing')).Kind | Should -Be 'Unknown'
+        $plan = Get-PKSExtractPlan -Path $script1 -Type InstallShield
+        $plan.Sandbox | Should -BeNullOrEmpty
+        ($plan.Notes -join ' ') | Should -Match 'Record answer file'
+    }
+    It 'writes InstallScript code that replays both answer files and checks ResultCode' {
+        $code = Get-PKSInstallShieldScript -FileName 'setup.exe' -AppName 'Vendor Tool' -UninstallString '"C:\Program Files (x86)\InstallShield Installation Information\{1A2B3C4D-1111-2222-3333-444455556666}\setup.exe" -runfromtemp -l0x0409 -removeonly'
+        $errs = $null
+        [void][System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$null, [ref]$errs)
+        $errs | Should -HaveCount 0
+        $code | Should -Match '/s /f1`"\$\(\$adtSession\.DirFiles\)\\setup\.iss`"'
+        $code | Should -Match '\$\{env:ProgramFiles\(x86\)\}\\InstallShield Installation Information\\\{1A2B3C4D'
+        $code | Should -Match '-runfromtemp -l0x0409 -removeonly /s /f1`"\$\(\$adtSession\.DirFiles\)\\uninstall\.iss`"'
+        ([regex]::Matches($code, 'ResultCode=\(-\?\\d\+\)')).Count | Should -Be 2
+        Get-PKSInstallShieldResultCode -Code -3 | Should -Match 'not recorded'
+        Get-PKSInstallShieldResultCode -Code -12 | Should -Match 'out of order'
+    }
+    It 'turns an InstallShield recording into the full install and uninstall code' {
+        $c = [pscustomobject]@{
+            Mode = 'Record'; Installer = 'setup.exe'; RecordType = 'InstallShield'; Replay = 'x'
+            Attempts = @([pscustomobject]@{ Switches = '/r /f1'; ExitCode = 0; Result = 'Recording finished' })
+            UninstallAttempts = @([pscustomobject]@{ Command = 'setup.exe -removeonly /r'; Result = 'Uninstall recorded (app removed)'; ExitCode = 0 })
+            NewUninstall = @([pscustomobject]@{ Key = '{1A2B3C4D-1111-2222-3333-444455556666}'; DisplayName = 'Vendor Tool'; DisplayVersion = '9.1'; WindowsInstaller = $false; UninstallString = '"C:\Program Files (x86)\InstallShield Installation Information\{1A2B3C4D-1111-2222-3333-444455556666}\setup.exe" -runfromtemp -l0x0409 -removeonly' })
+            Payload = @([pscustomobject]@{ Name = 'setup.iss'; Original = 'setup.iss'; SizeKB = 1 }, [pscustomobject]@{ Name = 'uninstall.iss'; Original = 'uninstall.iss'; SizeKB = 1 })
+        }
+        $r = ConvertFrom-PKSCapture -Capture $c
+        $r.Code | Should -Match 'Copy setup\.iss and uninstall\.iss'
+        $r.Code | Should -Match 'uninstall\.iss`" /f2'
+        $r.Code | Should -Match "Programs list name: 'Vendor Tool\*'"
+        $r.AnswerFile.Name | Should -Be 'setup.iss'
+        ($r.Findings | Where-Object Kind -EQ 'Uninstall try').Value | Should -Match 'Uninstall recorded'
+    }
     It 'reads the requested execution level from the manifest' {
         $f = Join-Path $tmp 'peruser.exe'
         $b = New-Object System.Collections.Generic.List[byte]
@@ -612,12 +659,14 @@ Describe 'Reverse engineering of stubborn installers' {
         Get-PKSRecordArguments -Type NSIS | Should -BeNullOrEmpty
     }
     It 'prepares help and record sessions' {
-        $s = New-PKSCaptureSession -InstallerPath $crazy -Mode Record -Arguments '/r /f1"C:\Cap\Results\Payload\setup.iss"' -Replay 'Start-ADTProcess x' -ProbeUninstall -WorkRoot (Join-Path $tmp 'cap2')
+        $s = New-PKSCaptureSession -InstallerPath $crazy -Mode Record -Arguments '/r /f1"C:\Cap\Results\Payload\setup.iss"' -Replay 'Start-ADTProcess x' -RecordType InstallShield -RecordUninstall -ProbeUninstall -WorkRoot (Join-Path $tmp 'cap2')
         $cfg = Get-Content -LiteralPath (Join-Path (Join-Path $s.Folder 'Runner') 'capture.json') -Raw | ConvertFrom-Json
         $cfg.Mode | Should -Be 'Record'
         $cfg.Arguments | Should -Match 'setup\.iss'
         $cfg.ProbeUninstall | Should -BeTrue
         $cfg.Replay | Should -Be 'Start-ADTProcess x'
+        $cfg.RecordType | Should -Be 'InstallShield'
+        $cfg.RecordUninstall | Should -BeTrue
     }
     It 'uses the verified silent uninstall, the main EXE and the recorded answer file' {
         $c = [pscustomobject]@{

@@ -95,7 +95,7 @@ if (Test-Path -LiteralPath $logo)
     $ui.ImgLogo.Source = $bmp
     $window.Icon = $bmp
 }
-$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.5"
+$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.6"
 $window.Title = 'Packager Studio'
 #endregion
 
@@ -725,11 +725,11 @@ function Start-ReSandbox([string]$Mode, [string[]]$Switches)
     if ($Mode -eq 'Record')
     {
         if (-not $script:ReReport -or -not $script:ReReport.Record) { Show-Error 'Inspect the file first - answer files exist for InstallShield, Inno Setup and InstallAnywhere.'; return }
-        $extra = @{ Arguments = $script:ReReport.Record.Arguments; Replay = $script:ReReport.Record.Replay }
+        $extra = @{ Arguments = $script:ReReport.Record.Arguments; Replay = $script:ReReport.Record.Replay; RecordType = $script:ReReport.Info.Type; RecordUninstall = ([bool]$ui.ChkReRecUninstall.IsChecked -and $script:ReReport.Info.Type -eq 'InstallShield') }
     }
-    $script:ReSession = New-PKSCaptureSession -InstallerPath $path -Mode $Mode -Switches $switches -TimeoutSeconds ([System.Math]::Max($timeout, 20)) -NoNetwork:([bool]$ui.ChkReNoNet.IsChecked) -ProbeUninstall:([bool]$ui.ChkReUninstall.IsChecked) @extra
+    $script:ReSession = New-PKSCaptureSession -InstallerPath $path -Mode $Mode -Switches $switches -TimeoutSeconds ([System.Math]::Max($timeout, 20)) -NoNetwork:([bool]$ui.ChkReNoNet.IsChecked) -ProbeUninstall:([bool]$ui.ChkReUninstall.IsChecked -and $Mode -ne 'Record') @extra
     $ui.GridReFindings.ItemsSource = $null; $ui.ReCode.Text = ''; $ui.BtnReOpenPayload.IsEnabled = $false
-    $ui.ReStatus.Text = if ($Mode -eq 'Capture') { 'Starting Windows Sandbox - when the setup opens there, click through it normally.' } elseif ($Mode -eq 'Record') { 'Starting Windows Sandbox - click through the setup choosing the options you want; your answers are recorded.' } elseif ($Mode -eq 'Help') { 'Starting Windows Sandbox - reading the help screens (/? /help -h --help).' } elseif ($Mode -eq 'Extract') { 'Starting Windows Sandbox - the setup extracts itself into the Extract folder.' } else { "Starting Windows Sandbox - trying $($switches.Count) switch combination(s), up to $timeout s each." }
+    $ui.ReStatus.Text = if ($Mode -eq 'Capture') { 'Starting Windows Sandbox - when the setup opens there, click through it normally.' } elseif ($Mode -eq 'Record') { 'Starting Windows Sandbox - click through the setup choosing the options you want; your answers are recorded.' + $(if ($extra.RecordUninstall) { ' Then the uninstall starts: click through it too (uninstall.iss).' } else { '' }) } elseif ($Mode -eq 'Help') { 'Starting Windows Sandbox - reading the help screens (/? /help -h --help).' } elseif ($Mode -eq 'Extract') { 'Starting Windows Sandbox - the setup extracts itself into the Extract folder.' } else { "Starting Windows Sandbox - trying $($switches.Count) switch combination(s), up to $timeout s each." }
     Start-Process -FilePath $script:ReSession.WsbPath
     $script:ReTimer.Start()
 }

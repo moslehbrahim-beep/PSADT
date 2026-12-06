@@ -507,6 +507,7 @@
                                 <TextBox x:Name="TxtReTimeout" Style="{StaticResource Input}" Width="60" Text="120"/>
                                 <CheckBox x:Name="ChkReNoNet" Content="No network in the sandbox" VerticalAlignment="Center" Margin="16,0,0,0"/>
                                 <CheckBox x:Name="ChkReUninstall" Content="Also find a silent uninstall" IsChecked="True" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                                <CheckBox x:Name="ChkReRecUninstall" Content="Record the uninstall too (answer files)" IsChecked="True" VerticalAlignment="Center" Margin="16,0,0,0"/>
                             </WrapPanel>
                             <WrapPanel Margin="0,10,0,0">
                                 <Button x:Name="BtnReCapture" Style="{StaticResource Primary}" Content="Watch a manual install"/>
