@@ -124,6 +124,16 @@ are marked `EDIT ME`. Custom exit codes use the 70000–79999 range reserved for
 
 In Packager Studio > Catalogue, search an app, select it, then click **Create PSADT package**. Studio downloads the installer (SHA256 checked against the WinGet catalogue, the file is deleted if it does not match) and opens the package wizard with every field already filled in: vendor, app, version, architecture, context, source folder, installer, silent switches, detection (ProductCode or name + version) and uninstall. Review the tabs, then click **Create package**.
 
+### Reverse engineer a stubborn installer
+
+Packager Studio > **Reverse engineer** (or *Not silent? Reverse engineer it* on the Analyze page), for setups that ignore every silent switch:
+
+- **Inspect**: what is packed inside (MSI, CAB, 7-Zip, ZIP, Inno/NSIS data, nested EXEs) and the switches the file itself mentions (help text).
+- **How to unpack it**: extraction commands per technology (Burn `-layout`, InstallShield `/a` and `/r`, `innoextract`, Advanced Installer `/extract`...) and **Extract with 7-Zip** (read-only, nothing runs).
+- **Watch a manual install** in Windows Sandbox: you click through the setup; Studio records every command line (how the bootstrapper calls msiexec, with which properties), copies any MSI/CAB/MST dropped in TEMP before it is deleted, and lists what was installed (uninstall entry, services, shortcuts, folders, tasks).
+- **Probe silent switches** in Windows Sandbox: tries each switch until one installs without a click (a setup still waiting after the timeout is stopped).
+- Result: ready-to-copy PSADT install / uninstall / detection code. The setup never runs on your own PC.
+
 ### Check & test a package
 
 Packager Studio > **Check & test**: pick a package from your Packages folder (or Browse).

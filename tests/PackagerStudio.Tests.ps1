@@ -453,6 +453,87 @@ function Uninstall-ADTDeployment
     }
 }
 
+Describe 'Reverse engineering of stubborn installers' {
+    BeforeAll {
+        $repoRoot = Split-Path -Path $PSScriptRoot -Parent
+        Import-Module (Join-Path $repoRoot 'PackagerStudio/PackagerStudio.Core.psm1') -Force
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('pks-re-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp | Out-Null
+        $bytes = New-Object System.Collections.Generic.List[byte]
+        $bytes.AddRange([byte[]](0x4D, 0x5A, 0x90, 0x00)); $bytes.AddRange([byte[]](1..250))
+        $bytes.AddRange([System.Text.Encoding]::ASCII.GetBytes('This program cannot be run in DOS mode'))
+        $bytes.AddRange([byte[]](1..100))
+        $bytes.AddRange([System.Text.Encoding]::Unicode.GetBytes('Usage: setup.exe [/quiet] [/norestart] [/log file] /extract:<dir>'))
+        $bytes.AddRange([byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1)); $bytes.AddRange([byte[]](1..50))
+        $bytes.AddRange([System.Text.Encoding]::ASCII.GetBytes('MSCF')); $bytes.AddRange([byte[]](0, 0, 0, 0, 1, 2)); $bytes.AddRange([byte[]](1..50))
+        $bytes.AddRange([System.Text.Encoding]::ASCII.GetBytes('MZ This program cannot be run in DOS mode'))
+        $bytes.AddRange([System.Text.Encoding]::ASCII.GetBytes("q?ARR/S`$%k -x&Pg"))
+        $crazy = Join-Path $tmp 'crazy setup.exe'
+        [System.IO.File]::WriteAllBytes($crazy, $bytes.ToArray())
+        $capture = [pscustomobject]@{
+            Mode = 'Probe'; Installer = 'VendorSetup.exe'
+            Attempts = @(
+                [pscustomobject]@{ Switches = '/VERYSILENT'; ExitCode = $null; Result = 'Hung after 120 s (waiting for a click?)'; Seconds = 121 }
+                [pscustomobject]@{ Switches = '/quiet'; ExitCode = 0; Result = 'INSTALLED silently: Vendor App 5.2.1'; Seconds = 44 })
+            Processes = @([pscustomobject]@{ Name = 'msiexec.exe'; CommandLine = '"C:\Windows\System32\msiexec.exe" /i "C:\Users\X\AppData\Local\Temp\{AB}\Vendor_App.msi" /qn ALLUSERS=1 LICENSESERVER=lic01 CLIENTUILEVEL=3 REBOOT=ReallySuppress' })
+            NewUninstall = @([pscustomobject]@{ Key = '{11111111-2222-3333-4444-555555555555}'; DisplayName = 'Vendor App'; DisplayVersion = '5.2.1'; WindowsInstaller = $true; UninstallString = 'MsiExec.exe /X{11111111-2222-3333-4444-555555555555}'; QuietUninstallString = $null })
+            NewServices = @('VendorSvc'); NewShortcuts = @(); NewFolders = @('C:\Program Files\Vendor'); NewTasks = @()
+            Payload = @(
+                [pscustomobject]@{ Name = 'Temp_{AB}_Vendor_App.msi'; Original = 'C:\Users\X\AppData\Local\Temp\{AB}\Vendor_App.msi'; SizeKB = 52000 }
+                [pscustomobject]@{ Name = 'Temp_{AB}_data1.cab'; Original = 'C:\Users\X\AppData\Local\Temp\{AB}\data1.cab'; SizeKB = 90000 })
+        }
+    }
+    AfterAll { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'finds the MSI, CAB and nested EXE packed inside' {
+        $p = @(Find-PKSEmbeddedPayload -Path $crazy)
+        $p.Payload | Should -Contain 'MSI / OLE package'
+        $p.Payload | Should -Contain 'CAB archive'
+        ($p | Where-Object Payload -EQ 'Nested EXE').Count | Should -Be 1
+    }
+    It 'reads the switches from the help text and ignores binary noise' {
+        $h = @(Get-PKSSwitchHints -Path $crazy)
+        $h.Switch | Should -Contain '/quiet'
+        $h.Switch | Should -Contain '/norestart'
+        ($h | Where-Object Switch -EQ '/quiet').Confidence | Should -Be 'High'
+        $h.Switch | Should -Not -Contain '/S'
+        $h.Switch | Should -Not -Contain '-x'
+    }
+    It 'builds a probe list that starts with the switches found in the file' {
+        $r = Get-PKSReverseReport -Path $crazy
+        $r.ProbeSwitches[0] | Should -Be '/quiet'
+        $r.ProbeSwitches | Should -Contain '/S'
+        ($r.ProbeSwitches | Where-Object { $_ -match '<|\bor\b' }) | Should -BeNullOrEmpty
+        $r.Summary | Should -Match 'MSI is packed inside'
+    }
+    It 'knows the extraction methods of each technology' {
+        (Get-PKSExtractionMethods -Type WixBurn -FileName 'b.exe').Command | Should -Contain '"b.exe" -layout C:\Extract'
+        (Get-PKSExtractionMethods -Type InnoSetup).Method | Should -Contain 'innoextract'
+        (Get-PKSExtractionMethods -Type Unknown).Method | Should -Contain '7-Zip (any EXE)'
+    }
+    It 'prepares a capture session in Windows Sandbox' {
+        $s = New-PKSCaptureSession -InstallerPath $crazy -Mode Probe -Switches '/quiet', '/S' -TimeoutSeconds 60 -WorkRoot (Join-Path $tmp 'cap') -NoNetwork
+        [xml]$wsb = Get-Content -LiteralPath $s.WsbPath -Raw
+        $wsb.Configuration.Networking | Should -Be 'Disable'
+        ($wsb.Configuration.MappedFolders.MappedFolder | Where-Object SandboxFolder -EQ 'C:\Cap\Installer').ReadOnly | Should -Be 'true'
+        $cfg = Get-Content -LiteralPath (Join-Path (Join-Path $s.Folder 'Runner') 'capture.json') -Raw | ConvertFrom-Json
+        $cfg.FileName | Should -Be 'crazy setup.exe'
+        @($cfg.Switches) | Should -HaveCount 2
+        $errs = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Join-Path $s.Folder 'Runner') 'Capture-Installer.ps1'), [ref]$null, [ref]$errs)
+        $errs | Should -HaveCount 0
+    }
+    It 'turns a capture into PSADT code (working switch, extracted MSI, uninstall, detection)' {
+        $r = ConvertFrom-PKSCapture -Capture $capture
+        $r.Winner.Switches | Should -Be '/quiet'
+        $r.Code | Should -Match "Start-ADTProcess -FilePath 'VendorSetup.exe' -ArgumentList '/quiet'"
+        $r.Code | Should -Match "Start-ADTMsiProcess -Action Install -FilePath 'Vendor_App.msi' -AdditionalArgumentList 'ALLUSERS=1 LICENSESERVER=lic01'"
+        $r.Code | Should -Match 'external \.cab'
+        $r.Code | Should -Match "-ProductCode '\{11111111-2222-3333-4444-555555555555\}'"
+        ($r.Findings | Where-Object Kind -EQ 'Service').Value | Should -Be 'VendorSvc'
+    }
+}
+
 Describe 'Packager Studio window' -Skip:$notWindows {
     It 'loads the XAML and finds every named control used by the code' {
         Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase

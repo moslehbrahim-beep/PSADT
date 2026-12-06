@@ -95,7 +95,7 @@ if (Test-Path -LiteralPath $logo)
     $ui.ImgLogo.Source = $bmp
     $window.Icon = $bmp
 }
-$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.2"
+$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.3"
 $window.Title = 'Packager Studio'
 #endregion
 
@@ -167,7 +167,7 @@ function Start-Work
     $script:Timer.Start()
 }
 
-$Pages = @{ Home = 'PageHome'; Analyze = 'PageAnalyze'; Catalog = 'PageCatalog'; Ai = 'PageAi'; Scripts = 'PageScripts'; Logs = 'PageLogs'; Package = 'PagePackage'; Qa = 'PageQa'; Updates = 'PageUpdates'; Settings = 'PageSettings' }
+$Pages = @{ Home = 'PageHome'; Analyze = 'PageAnalyze'; Catalog = 'PageCatalog'; Ai = 'PageAi'; Scripts = 'PageScripts'; Logs = 'PageLogs'; Package = 'PagePackage'; Reverse = 'PageReverse'; Qa = 'PageQa'; Updates = 'PageUpdates'; Settings = 'PageSettings' }
 function Show-Page([string]$Name)
 {
     if ($Name -eq 'Qa' -and $ui.CmbQaPackage -and -not $ui.CmbQaPackage.ItemsSource) { Update-QaPackageList }
@@ -588,6 +588,102 @@ $ui.BtnOpenWizard.Add_Click({
     })
 $ui.BtnOpenPackages.Add_Click({ $p = Join-Path $TemplateRoot 'Packages'; if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p | Out-Null }; Start-Process explorer.exe -ArgumentList "`"$p`"" })
 $ui.BtnOpenTemplate.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$TemplateRoot`"" })
+#endregion
+
+#region ------------------------------------------------------------ Reverse engineer
+$script:ReReport = $null
+$script:ReSession = $null
+function Start-Reverse([string]$Path)
+{
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { Show-Error 'Pick the setup file first.'; return }
+    Show-Page Reverse
+    $ui.TxtReFile.Text = $Path
+    Start-Work -Status "Inspecting $([System.IO.Path]::GetFileName($Path))..." -Params @{ Path = $Path } -Work { param($Path) Get-PKSReverseReport -Path $Path } -OnDone {
+        param($r, $err)
+        if ($err) { Show-Error "Inspection failed: $err"; return }
+        $rep = @($r)[0]
+        $script:ReReport = $rep
+        $i = $rep.Info
+        $ui.ReSummary.Text = "$($rep.Summary)`n$($i.ProductName) $($i.ProductVersion)  |  $($i.CompanyName)  |  $($i.SizeMB) MB"
+        $ui.GridRePayload.ItemsSource = @($rep.Payloads)
+        $ui.GridReHints.ItemsSource = @($rep.SwitchHints)
+        $ui.GridReExtract.ItemsSource = @($rep.Extraction)
+        $ui.TxtReProbe.Text = ($rep.ProbeSwitches -join "`r`n")
+        $ui.ReExtractResult.Text = ''
+        Set-Status "Inspected: $(@($rep.Payloads).Count) payload type(s), $(@($rep.SwitchHints).Count) switch hint(s)."
+    }
+}
+$ui.BtnReBrowse.Add_Click({
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Filter = 'Installers (*.exe;*.msi)|*.exe;*.msi|All files (*.*)|*.*'
+        if ($dlg.ShowDialog($window)) { Start-Reverse -Path $dlg.FileName }
+    })
+$ui.BtnReAnalyze.Add_Click({ Start-Reverse -Path $ui.TxtReFile.Text.Trim('" ') })
+$ui.ReDrop.Add_PreviewDrop({ param($s, $e) $f = $e.Data.GetData([System.Windows.DataFormats]::FileDrop); if ($f) { $e.Handled = $true; Start-Reverse -Path @($f)[0] } })
+$ui.ReDrop.Add_PreviewDragOver({ param($s, $e) $e.Effects = 'Copy'; $e.Handled = $true })
+$ui.BtnAnReverse.Add_Click({ if ($script:LastInstaller) { Start-Reverse -Path $script:LastInstaller.FullName } else { Show-Page Reverse } })
+$ui.BtnReCopyCmd.Add_Click({ $sel = $ui.GridReExtract.SelectedItem; if ($sel) { Copy-Text $sel.Command 'Command' } else { Show-Error 'Select a method in the list.' } })
+$ui.BtnReExtract.Add_Click({
+        $path = $ui.TxtReFile.Text.Trim('" ')
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Show-Error 'Pick the setup file first.'; return }
+        $sevenZip = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $sevenZip) { Show-Error '7-Zip is not installed on this PC (C:\Program Files\7-Zip\7z.exe). Install it, or use another method from the list.'; return }
+        $dest = Join-Path ([System.Environment]::GetFolderPath('UserProfile')) ("Downloads\PackagerStudio\Extract\{0}" -f [System.IO.Path]::GetFileNameWithoutExtension($path))
+        Start-Work -Status '7-Zip is extracting (read-only, nothing is executed)...' -Params @{ SevenZip = $sevenZip; Path = $path; Dest = $dest } -Work {
+            param($SevenZip, $Path, $Dest)
+            New-Item -ItemType Directory -Path $Dest -Force | Out-Null
+            $out = & $SevenZip x $Path "-o$Dest" -y 2>&1 | Out-String
+            $files = @(Get-ChildItem -LiteralPath $Dest -Recurse -File -ErrorAction SilentlyContinue)
+            [pscustomobject]@{
+                Ok = ($LASTEXITCODE -le 1 -and $files.Count -gt 0); Dest = $Dest; Count = $files.Count; Output = $out
+                Interesting = @($files | Where-Object { $_.Extension -in '.msi', '.mst', '.msp', '.cab', '.iss', '.exe' } | Sort-Object Length -Descending | Select-Object -First 12 | ForEach-Object { "$($_.FullName.Substring($Dest.Length + 1))  ($([math]::Round($_.Length / 1MB, 1)) MB)" })
+            }
+        } -OnDone {
+            param($r, $err)
+            if ($err) { Show-Error "Extraction failed: $err"; return }
+            $x = @($r)[0]
+            if (-not $x.Ok) { $ui.ReExtractResult.Text = '7-Zip could not open this file - try another method or the Sandbox capture.'; Set-Status '7-Zip: not an archive it understands.'; return }
+            $ui.ReExtractResult.Text = "$($x.Count) file(s) extracted to $($x.Dest)`n" + $(if ($x.Interesting) { "Interesting:`n  " + ($x.Interesting -join "`n  ") } else { 'No MSI/EXE/CAB inside.' })
+            Start-Process explorer.exe -ArgumentList "`"$($x.Dest)`""
+            Set-Status 'Extracted. If there is an MSI inside, analyze it (Analyze installer) and package it directly.'
+        }
+    })
+
+$script:ReTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:ReTimer.Interval = [TimeSpan]::FromSeconds(3)
+$script:ReTimer.Add_Tick({
+        $t = $script:ReSession
+        if (-not $t) { $script:ReTimer.Stop(); return }
+        try { if (Test-Path -LiteralPath $t.ProgressFile) { $ui.ReStatus.Text = "Windows Sandbox: $((Get-Content -LiteralPath $t.ProgressFile -Raw).Trim())" } } catch { $null = $_ }
+        if (-not (Test-Path -LiteralPath $t.ResultFile)) { return }
+        try { $cap = Get-Content -LiteralPath $t.ResultFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
+        $script:ReTimer.Stop()
+        $res = ConvertFrom-PKSCapture -Capture $cap
+        $ui.GridReFindings.ItemsSource = @($res.Findings)
+        $ui.ReCode.Text = $res.Code
+        $ui.BtnReOpenPayload.IsEnabled = $true
+        $ui.ReStatus.Text = if ($res.Winner) { "Found it: '$($res.Winner.Switches)' installs silently." } elseif ($res.Installed) { "Captured: $($res.Installed.DisplayName) $($res.Installed.DisplayVersion) installed - see the command lines and captured files." } else { 'Nothing was installed - see the attempts below.' }
+        Set-Status "Sandbox $($t.Mode.ToLower()) finished. You can close the sandbox window."
+    })
+function Start-ReSandbox([string]$Mode)
+{
+    $path = $ui.TxtReFile.Text.Trim('" ')
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Show-Error 'Pick the setup file first.'; return }
+    if (-not (Test-PKSSandboxAvailable)) { Show-Error "Windows Sandbox is not enabled on this PC.`n`nIn an elevated PowerShell run:`nEnable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All`n`nthen restart (Windows 11 Pro/Enterprise, virtualization on)."; return }
+    if (Get-Process -Name WindowsSandbox, WindowsSandboxClient, WindowsSandboxRemoteSession -ErrorAction SilentlyContinue) { Show-Error 'A Windows Sandbox is already running - close it first.'; return }
+    $switches = @($ui.TxtReProbe.Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($Mode -eq 'Probe' -and -not $switches) { Show-Error 'Type at least one switch to try (one per line).'; return }
+    $timeout = 120; [void][int]::TryParse($ui.TxtReTimeout.Text, [ref]$timeout)
+    $script:ReSession = New-PKSCaptureSession -InstallerPath $path -Mode $Mode -Switches $switches -TimeoutSeconds ([System.Math]::Max($timeout, 20)) -NoNetwork:([bool]$ui.ChkReNoNet.IsChecked)
+    $ui.GridReFindings.ItemsSource = $null; $ui.ReCode.Text = ''; $ui.BtnReOpenPayload.IsEnabled = $false
+    $ui.ReStatus.Text = if ($Mode -eq 'Capture') { 'Starting Windows Sandbox - when the setup opens there, click through it normally.' } else { "Starting Windows Sandbox - trying $($switches.Count) switch combination(s), up to $timeout s each." }
+    Start-Process -FilePath $script:ReSession.WsbPath
+    $script:ReTimer.Start()
+}
+$ui.BtnReCapture.Add_Click({ Start-ReSandbox -Mode Capture })
+$ui.BtnReProbe.Add_Click({ Start-ReSandbox -Mode Probe })
+$ui.BtnReCopyCode.Add_Click({ Copy-Text $ui.ReCode.Text 'PSADT code' })
+$ui.BtnReOpenPayload.Add_Click({ if ($script:ReSession) { Start-Process explorer.exe -ArgumentList "`"$($script:ReSession.PayloadFolder)`"" } })
 #endregion
 
 #region ------------------------------------------------------------ Check & test

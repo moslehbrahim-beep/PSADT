@@ -140,6 +140,7 @@
                 <StackPanel>
                     <RadioButton x:Name="NavHome" Style="{StaticResource NavButton}" IsChecked="True"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE80F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Home" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
                     <RadioButton x:Name="NavAnalyze" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Analyze installer" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
+                    <RadioButton x:Name="NavReverse" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xEC7A;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Reverse engineer" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
                     <RadioButton x:Name="NavCatalog" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="App catalogue" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
                     <RadioButton x:Name="NavAi" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE99A;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="AI assistant" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
                     <RadioButton x:Name="NavScripts" Style="{StaticResource NavButton}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE943;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="26" VerticalAlignment="Center"/><TextBlock Text="Script library" FontFamily="Segoe UI" VerticalAlignment="Center"/></StackPanel></RadioButton>
@@ -221,6 +222,7 @@
                                 <Button x:Name="BtnAnCopy" Style="{StaticResource Primary}" Content="Copy code"/>
                                 <Button x:Name="BtnAnWinget" Style="{StaticResource Secondary}" Content="Look it up in the catalogue"/>
                                 <Button x:Name="BtnAnAi" Style="{StaticResource Secondary}" Content="Ask the AI about it"/>
+                                <Button x:Name="BtnAnReverse" Style="{StaticResource Secondary}" Content="Not silent? Reverse engineer it"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>
@@ -433,6 +435,92 @@
                                 <Button x:Name="BtnOpenWizard" Style="{StaticResource Primary}" Content="Open the package wizard"/>
                                 <Button x:Name="BtnOpenPackages" Style="{StaticResource Secondary}" Content="Open Packages folder"/>
                                 <Button x:Name="BtnOpenTemplate" Style="{StaticResource Secondary}" Content="Open template folder"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- REVERSE ENGINEER -->
+            <ScrollViewer x:Name="PageReverse" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H1}" Text="Reverse engineer an installer"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="For setups that ignore every silent switch: see what is packed inside, which switches the file mentions, how to unpack it - then let Windows Sandbox watch it install or try the switches for you. The setup never runs on your own PC."/>
+                    <Border x:Name="ReDrop" Style="{StaticResource Card}" AllowDrop="True">
+                        <StackPanel>
+                            <DockPanel>
+                                <Button x:Name="BtnReAnalyze" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Inspect" Margin="8,0,0,0"/>
+                                <Button x:Name="BtnReBrowse" DockPanel.Dock="Right" Style="{StaticResource Secondary}" Content="Browse..." Margin="8,0,0,0"/>
+                                <TextBox x:Name="TxtReFile" Style="{StaticResource Input}" ToolTip="Drop the setup file on this card"/>
+                            </DockPanel>
+                            <TextBlock x:Name="ReSummary" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,10,0,0" Text="Drop a setup.exe on this card or browse to it."/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="What is packed inside"/>
+                            <DataGrid x:Name="GridRePayload" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="180" SelectionMode="Single">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Payload" Binding="{Binding Payload}" Width="150"/>
+                                    <DataGridTextColumn Header="Count" Binding="{Binding Count}" Width="60"/>
+                                    <DataGridTextColumn Header="Offsets" Binding="{Binding Offsets}" Width="170"/>
+                                    <DataGridTextColumn Header="What to do" Binding="{Binding Hint}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <TextBlock Style="{StaticResource H2}" Text="Switches mentioned in the file" Margin="0,14,0,8"/>
+                            <DataGrid x:Name="GridReHints" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="200" SelectionMode="Single">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Switch" Binding="{Binding Switch}" Width="150"/>
+                                    <DataGridTextColumn Header="Confidence" Binding="{Binding Confidence}" Width="85"/>
+                                    <DataGridTextColumn Header="Hits" Binding="{Binding Hits}" Width="50"/>
+                                    <DataGridTextColumn Header="Where it appears" Binding="{Binding Example}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="How to unpack it"/>
+                            <DataGrid x:Name="GridReExtract" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="240" SelectionMode="Single">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Method" Binding="{Binding Method}" Width="160"/>
+                                    <DataGridTextColumn Header="Command" Binding="{Binding Command}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                    <DataGridTextColumn Header="Notes" Binding="{Binding Notes}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button x:Name="BtnReCopyCmd" Style="{StaticResource Secondary}" Content="Copy the selected command"/>
+                                <Button x:Name="BtnReExtract" Style="{StaticResource Primary}" Content="Extract with 7-Zip" ToolTip="7-Zip only reads the file - nothing is executed"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="ReExtractResult" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="Watch it in Windows Sandbox"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="#6B7280" Margin="0,0,0,8" Text="Watch a manual install: you click through the setup in the sandbox; Studio records every command line (how the bootstrapper calls msiexec), copies any MSI/CAB/MST it drops in TEMP, and lists what got installed. Probe: Studio tries each switch below (one per line) until one installs without any click."/>
+                            <TextBox x:Name="TxtReProbe" Style="{StaticResource Code}" Height="110" AcceptsReturn="True" IsReadOnly="False" CaretBrush="White"/>
+                            <WrapPanel Margin="0,8,0,0">
+                                <TextBlock Text="Timeout per switch (s)" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <TextBox x:Name="TxtReTimeout" Style="{StaticResource Input}" Width="60" Text="120"/>
+                                <CheckBox x:Name="ChkReNoNet" Content="No network in the sandbox" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                            </WrapPanel>
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button x:Name="BtnReCapture" Style="{StaticResource Primary}" Content="Watch a manual install"/>
+                                <Button x:Name="BtnReProbe" Style="{StaticResource Primary}" Content="Probe silent switches"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="ReStatus" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,8,0,0" Text="Not started."/>
+                            <DataGrid x:Name="GridReFindings" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="320" SelectionMode="Single">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Finding" Binding="{Binding Kind}" Width="110"/>
+                                    <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <TextBlock Style="{StaticResource H2}" Text="Suggested PSADT code" Margin="0,14,0,8"/>
+                            <TextBox x:Name="ReCode" Style="{StaticResource Code}" Height="170"/>
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button x:Name="BtnReCopyCode" Style="{StaticResource Primary}" Content="Copy code"/>
+                                <Button x:Name="BtnReOpenPayload" Style="{StaticResource Secondary}" Content="Open captured files" IsEnabled="False"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>
