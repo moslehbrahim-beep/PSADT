@@ -14,7 +14,10 @@
         powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File .\PackagerStudio\PackagerStudio.ps1
 #>
 [CmdletBinding()]
-param()
+param(
+    # CI: build and briefly show the window, then exit 0 (no dialogs). Catches startup bugs the XAML test cannot.
+    [switch]$SmokeTest
+)
 
 # WPF needs a single-threaded apartment
 if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA')
@@ -39,6 +42,7 @@ trap
         Add-Content -LiteralPath $StartupLog -Value "$(Get-Date -Format s)  PS $($PSVersionTable.PSVersion)  $($_.Exception.GetType().FullName)`r`n$msg`r`n$($_.ScriptStackTrace)`r`n"
     }
     catch { $null = $_ }
+    if ($SmokeTest) { Write-Output "SMOKE FAIL: $msg"; exit 1 }
     [void][System.Windows.Forms.MessageBox]::Show($msg, 'Packager Studio', 'OK', 'Error')
     exit 1
 }
@@ -75,7 +79,8 @@ try
     {
         $argb = [int64]$cfg.UI.FluentAccentColor; if ($argb -lt 0) { $argb += 4294967296 }
         $color = [System.Windows.Media.Color]::FromRgb([byte](($argb -shr 16) -band 0xFF), [byte](($argb -shr 8) -band 0xFF), [byte]($argb -band 0xFF))
-        $window.Resources['Accent'] = New-Object System.Windows.Media.SolidColorBrush $color
+        # ::new, not New-Object: New-Object wraps the brush in a PSObject that WPF cannot use as a Brush.
+        $window.Resources['Accent'] = [System.Windows.Media.SolidColorBrush]::new($color)
     }
     $tpl = [System.IO.File]::ReadAllText((Join-Path $TemplateRoot 'Invoke-AppDeployToolkit.ps1'))
     if ($tpl -match "DeployAppScriptVersion\s*=\s*'([^']+)'") { $PsadtVersion = $Matches[1] }
@@ -85,8 +90,8 @@ catch { Write-Verbose "Branding not loaded: $($_.Exception.Message)" }
 $logo = Join-Path $TemplateRoot 'Assets\AppIcon.png'
 if (Test-Path -LiteralPath $logo)
 {
-    $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
-    $bmp.BeginInit(); $bmp.CacheOption = 'OnLoad'; $bmp.UriSource = New-Object System.Uri $logo; $bmp.EndInit()
+    $bmp = [System.Windows.Media.Imaging.BitmapImage]::new()
+    $bmp.BeginInit(); $bmp.CacheOption = 'OnLoad'; $bmp.UriSource = [System.Uri]::new($logo); $bmp.EndInit()
     $ui.ImgLogo.Source = $bmp
     $window.Icon = $bmp
 }
@@ -492,4 +497,14 @@ $window.Add_Loaded({
         $window.Focus() | Out-Null
     })
 Show-Page Home
+if ($SmokeTest)
+{
+    if ($window.Resources['Accent'] -isnot [System.Windows.Media.Brush]) { throw "Accent resource is a $($window.Resources['Accent'].GetType().FullName), not a Brush." }
+    $window.ShowActivated = $false
+    $window.Show()
+    $window.Dispatcher.Invoke([System.Action] { }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    $window.Close()
+    Write-Output 'SMOKE OK'
+    exit 0
+}
 [void]$window.ShowDialog()

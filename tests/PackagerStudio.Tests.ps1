@@ -255,4 +255,13 @@ Describe 'Packager Studio window' -Skip:$notWindows {
         }
         $window.Close()
     }
+
+    It 'starts end-to-end: branding, window shown and closed (smoke test)' {
+        $repoRoot = Split-Path -Path $PSScriptRoot -Parent
+        $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $out = & $exe -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $repoRoot 'PackagerStudio\PackagerStudio.ps1') -SmokeTest 2>&1
+        $text = ($out | Out-String)
+        $LASTEXITCODE | Should -Be 0 -Because $text
+        $text | Should -Match 'SMOKE OK'
+    }
 }
