@@ -51,12 +51,10 @@ foreach ($node in $xaml.SelectNodes('//*[@*[local-name()="Name"]]'))
     if ($ctl) { $ui[$name] = $ctl }
 }
 
-$CompanyName = 'Your Company'
 $PsadtVersion = 'unknown'
 try
 {
     $cfg = Import-PowerShellDataFile -Path (Join-Path $TemplateRoot 'Config\config.psd1')
-    if ($cfg.Toolkit.CompanyName) { $CompanyName = [string]$cfg.Toolkit.CompanyName }
     if ($null -ne $cfg.UI.FluentAccentColor)
     {
         $argb = [int64]$cfg.UI.FluentAccentColor; if ($argb -lt 0) { $argb += 4294967296 }
@@ -76,9 +74,8 @@ if (Test-Path -LiteralPath $logo)
     $ui.ImgLogo.Source = $bmp
     $window.Icon = $bmp
 }
-$ui.TxtCompany.Text = $CompanyName
 $ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.1"
-$window.Title = "Packager Studio - $CompanyName"
+$window.Title = 'Packager Studio'
 #endregion
 
 #region ------------------------------------------------------------ Helpers

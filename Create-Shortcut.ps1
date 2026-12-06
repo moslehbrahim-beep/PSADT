@@ -25,9 +25,15 @@ Get-ChildItem -LiteralPath $root -Recurse -Include '*.ps1', '*.psm1', '*.psd1', 
 
 $ps = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $tools = @(
-    @{ Name = "$company Packager Studio"; Script = Join-Path $root 'PackagerStudio\PackagerStudio.ps1'; Description = 'Analyze installers, find apps and switches, AI assistant, scripts, logs' }
+    @{ Name = 'Packager Studio'; Script = Join-Path $root 'PackagerStudio\PackagerStudio.ps1'; Description = 'Analyze installers, find apps and switches, AI assistant, scripts, logs' }
     @{ Name = "$company Packaging Console"; Script = Join-Path $root 'New-ADTPackage-GUI.ps1'; Description = 'Build PSAppDeployToolkit packages' }
 )
+
+# Remove shortcuts left by earlier versions ("<Company> Packager Studio").
+foreach ($dir in @($root) + $(if (-not $NoStartMenu) { [Environment]::GetFolderPath('Programs') }))
+{
+    Get-ChildItem -LiteralPath $dir -Filter '* Packager Studio.lnk' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+}
 
 $shell = New-Object -ComObject WScript.Shell
 foreach ($tool in $tools)

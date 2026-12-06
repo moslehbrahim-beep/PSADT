@@ -133,7 +133,7 @@
                     <Image x:Name="ImgLogo" Width="40" Height="40" Margin="0,0,10,0"/>
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="Packager Studio" Foreground="White" FontSize="17" FontWeight="SemiBold"/>
-                        <TextBlock x:Name="TxtCompany" Text="Your Company" Foreground="#8B98A8" FontSize="12"/>
+                        <TextBlock x:Name="TxtCompany" Text="Toolkit for packagers" Foreground="#8B98A8" FontSize="12"/>
                     </StackPanel>
                 </StackPanel>
                 <TextBlock DockPanel.Dock="Bottom" x:Name="TxtVersion" Foreground="#6B7686" FontSize="11" Margin="20,0,0,14" Text="PSADT 4.1.8"/>

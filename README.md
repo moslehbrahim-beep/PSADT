@@ -123,7 +123,7 @@ are marked `EDIT ME`. Custom exit codes use the 70000–79999 range reserved for
 ## 7. Packager Studio (desktop app for packagers)
 
 `PackagerStudio\` is a modern Windows app (PowerShell + WPF) that brings every packaging tool together.
-Run `Create-Shortcut.ps1` once: it adds **<Company> Packager Studio** and **<Company> Packaging Console** to the Start Menu.
+Run `Create-Shortcut.ps1` once: it adds **Packager Studio** and **<Company> Packaging Console** to the Start Menu.
 
 | Section | What it does |
 |---|---|
