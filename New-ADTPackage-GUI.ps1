@@ -40,7 +40,7 @@ $IntuneWinUtil  = Join-Path -Path $Root -ChildPath 'IntuneWinAppUtil.exe'
 
 # Items of this folder that are tooling, not package content. Hard-coded on purpose
 # (do not compute them with Split-Path -Leaf: that returns empty inside compiled launchers).
-$ExcludedItems = @('New-ADTPackage-GUI.ps1', 'Create-Shortcut.ps1', 'README.md', 'Packages', 'IntuneWinAppUtil.exe', 'tests', '.github', '.git', '.gitignore', '.gitattributes')
+$ExcludedItems = @('New-ADTPackage-GUI.ps1', 'Create-Shortcut.ps1', 'README.md', 'Packages', 'IntuneWinAppUtil.exe', 'PackagerStudio', 'tests', '.github', '.git', '.gitignore', '.gitattributes')
 
 if (-not (Test-Path -LiteralPath $TemplateScript -PathType Leaf))
 {

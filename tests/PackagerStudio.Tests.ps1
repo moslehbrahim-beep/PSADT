@@ -1,0 +1,258 @@
+﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
+# Unit tests for Packager Studio's core engine (cross-platform) and its WPF window (Windows only).
+
+BeforeDiscovery {
+    $script:notWindows = -not ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows)
+}
+
+Describe 'Packager Studio core' {
+    BeforeAll {
+        $repoRoot = Split-Path -Path $PSScriptRoot -Parent
+        Import-Module (Join-Path $repoRoot 'PackagerStudio/PackagerStudio.Core.psm1') -Force
+        $fixtures = Join-Path $PSScriptRoot 'fixtures'
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('pks-tests-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp | Out-Null
+        function New-FakeFile([string]$Name, [byte[]]$Header, [string]$Ascii = '', [string]$Wide = '')
+        {
+            $bytes = New-Object System.Collections.Generic.List[byte]
+            $bytes.AddRange($Header)
+            $bytes.AddRange([byte[]](1..200))
+            if ($Ascii) { $bytes.AddRange([System.Text.Encoding]::ASCII.GetBytes($Ascii)) }
+            if ($Wide) { $bytes.AddRange([System.Text.Encoding]::Unicode.GetBytes($Wide)) }
+            $bytes.AddRange([byte[]](1..200))
+            $p = Join-Path $tmp $Name
+            [System.IO.File]::WriteAllBytes($p, $bytes.ToArray())
+            return $p
+        }
+        $mz = [byte[]](0x4D, 0x5A, 0x90, 0x00)
+    }
+
+    AfterAll {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    Context 'YAML reader' {
+        It 'reads scalars, quotes, lists, nested maps and block scalars' {
+            $y = @"
+# comment
+Id: Contoso.App
+Version: '1.10'
+Name: "Contoso ""Pro"""
+Tags:
+- one
+- 'two'
+Installers:
+- Architecture: x64
+  InstallerType: inno
+  InstallerSwitches:
+    Silent: /VERYSILENT
+    Custom: /NORESTART
+- Architecture: x86
+  InstallerType: msi
+Notes: |-
+  line 1
+  line 2
+Folded: >-
+  a
+  b
+"@
+            $o = ConvertFrom-PKSYaml -Yaml $y
+            $o.Id | Should -Be 'Contoso.App'
+            $o.Version | Should -Be '1.10'
+            $o.Tags | Should -HaveCount 2
+            $o.Tags[1] | Should -Be 'two'
+            $o.Installers | Should -HaveCount 2
+            $o.Installers[0].InstallerSwitches.Silent | Should -Be '/VERYSILENT'
+            $o.Installers[1].InstallerType | Should -Be 'msi'
+            $o.Notes | Should -Be "line 1`nline 2"
+            $o.Folded | Should -Be 'a b'
+        }
+        It 'keeps a one-item list as a list' {
+            $o = ConvertFrom-PKSYaml -Yaml "Commands:`n- 7z`nNext: x"
+            @($o.Commands) | Should -HaveCount 1
+            $o.Next | Should -Be 'x'
+        }
+    }
+
+    Context 'WinGet catalogue (offline, real 7-Zip manifests)' {
+        BeforeAll {
+            $m = Get-PKSWingetManifest -Id '7zip.7zip' `
+                -InstallerYaml (Get-Content -Raw (Join-Path $fixtures '7zip.7zip.installer.yaml')) `
+                -LocaleYaml (Get-Content -Raw (Join-Path $fixtures '7zip.7zip.locale.en-US.yaml'))
+        }
+        It 'reads the package details' {
+            $m.Id | Should -Be '7zip.7zip'
+            $m.Version | Should -Be '24.09'
+            $m.Name | Should -Be '7-Zip'
+            $m.Publisher | Should -Be 'Igor Pavlov'
+            $m.ShortDescription | Should -Not -BeNullOrEmpty
+            $m.License | Should -Be 'LGPL-2.1'
+        }
+        It 'reads all installers with switches and Product Codes' {
+            $m.Installers | Should -HaveCount 6
+            ($m.Installers | Where-Object { $_.Architecture -eq 'x64' -and $_.Type -eq 'exe' }).Silent | Should -Be '/S'
+            ($m.Installers | Where-Object { $_.Architecture -eq 'x64' -and $_.Type -eq 'wix' }).ProductCode | Should -Be '{23170F69-40C1-2702-2409-000001000000}'
+        }
+        It 'recommends the x64 MSI with Product Code uninstall and detection' {
+            $a = Get-PKSPackagingAdvice -Manifest $m -Architecture x64
+            $a.FileName | Should -Be '7z2409-x64.msi'
+            $a.Context | Should -Be 'System'
+            $a.PsadtInstall | Should -Be "Start-ADTMsiProcess -Action Install -FilePath '7z2409-x64.msi'"
+            $a.PsadtUninstall | Should -Be "Start-ADTMsiProcess -Action Uninstall -ProductCode '{23170F69-40C1-2702-2409-000001000000}'"
+            $a.Detection | Should -Match '23170F69-40C1-2702-2409-000001000000'
+        }
+        It 'falls back to the ARM64 EXE with the catalogue switch' {
+            $a = Get-PKSPackagingAdvice -Manifest $m -Architecture arm64
+            $a.PsadtInstall | Should -Be "Start-ADTProcess -FilePath '7z2409-arm64.exe' -ArgumentList '/S'"
+        }
+        It 'warns about per-user installers' {
+            $user = [pscustomobject]@{ Name = 'Chat'; Version = '1.0'; Installers = @([pscustomobject]@{ Architecture = 'x64'; Scope = 'user'; Type = 'exe'; NestedType = $null; Url = 'https://x/ChatSetup.exe'; Silent = '--silent'; Custom = $null; ProductCode = $null; DisplayName = 'Chat' }) }
+            $a = Get-PKSPackagingAdvice -Manifest $user -Architecture x64
+            $a.Context | Should -Be 'User'
+            ($a.Warnings -join ' ') | Should -Match 'PER-USER'
+        }
+        It 'builds manifest URLs' {
+            Get-PKSWingetManifestUrl -Id '7zip.7zip' -Version '24.09' | Should -Be 'https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/7/7zip/7zip/24.09/'
+            Get-PKSWingetManifestUrl -Id 'Microsoft.VisualStudioCode' -Version '1.95.0' | Should -Be 'https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/m/Microsoft/VisualStudioCode/1.95.0/'
+        }
+        It 'picks the latest version numerically' {
+            Select-PKSLatestVersion -Versions '24.09', '9.20', '24.10', '23.01', 'latest' | Should -Be '24.10'
+            Select-PKSLatestVersion -Versions '1.9.9', '1.10.0' | Should -Be '1.10.0'
+        }
+        It 'parses winget search output in English and French' {
+            $en = @('Name      Id         Version Source', '-----------------------------------', '7-Zip     7zip.7zip  24.09   winget', '7-Zip ZS  M2Team.7z  24.09   winget')
+            $r = ConvertFrom-PKSWingetTable -Lines $en
+            $r | Should -HaveCount 2
+            $r[0].Id | Should -Be '7zip.7zip'
+            $fr = @('Nom       ID         Version Source', '-----------------------------------', '7-Zip     7zip.7zip  24.09   winget')
+            (ConvertFrom-PKSWingetTable -Lines $fr)[0].Version | Should -Be '24.09'
+        }
+    }
+
+    Context 'Installer analysis' {
+        It 'recognises <Expected>' -ForEach @(
+            @{ Name = 'app.msi';       Kind = 'ole'; Ascii = '';                      Wide = '';                        Expected = 'MSI' }
+            @{ Name = 'inno.exe';      Kind = 'mz';  Ascii = 'Inno Setup Setup Data'; Wide = '';                        Expected = 'InnoSetup' }
+            @{ Name = 'nsis.exe';      Kind = 'mz';  Ascii = '';                      Wide = 'Nullsoft Install System'; Expected = 'NSIS' }
+            @{ Name = 'bundle.exe';    Kind = 'mz';  Ascii = '.wixburn';              Wide = '';                        Expected = 'WixBurn' }
+            @{ Name = 'is.exe';        Kind = 'mz';  Ascii = '';                      Wide = 'InstallShield';           Expected = 'InstallShield' }
+            @{ Name = 'sf.exe';        Kind = 'mz';  Ascii = 'Setup Factory';         Wide = '';                        Expected = 'SetupFactory' }
+            @{ Name = 'ia.exe';        Kind = 'mz';  Ascii = 'InstallAnywhere';       Wide = '';                        Expected = 'InstallAnywhere' }
+            @{ Name = 'plain.exe';     Kind = 'mz';  Ascii = 'hello';                 Wide = '';                        Expected = 'Unknown' }
+            @{ Name = 'pkg.msix';      Kind = 'zip'; Ascii = '';                      Wide = '';                        Expected = 'MSIX' }
+        ) {
+            $header = switch ($Kind) { 'ole' { [byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1) } 'zip' { [byte[]](0x50, 0x4B, 0x03, 0x04) } default { $mz } }
+            $p = New-FakeFile -Name $Name -Header $header -Ascii $Ascii -Wide $Wide
+            $i = Get-PKSInstallerInfo -Path $p
+            $i.Type | Should -Be $Expected
+            $i.PsadtInstall | Should -Not -BeNullOrEmpty
+        }
+        It 'writes ready-to-use PSADT lines for Inno Setup' {
+            $i = Get-PKSInstallerInfo -Path (New-FakeFile -Name "o'brien setup.exe" -Header $mz -Ascii 'Inno Setup Setup Data')
+            $i.PsadtInstall | Should -Be "Start-ADTProcess -FilePath 'o''brien setup.exe' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-'"
+        }
+        It 'builds uninstall lines' {
+            New-PKSPsadtUninstallLine -Type MSI -ProductCode '23170f69-40c1-2702-2409-000001000000' | Should -Be "Start-ADTMsiProcess -Action Uninstall -ProductCode '{23170F69-40C1-2702-2409-000001000000}'"
+            New-PKSPsadtUninstallLine -Type InnoSetup -DisplayName "Bob's Tool" | Should -Be "Uninstall-ADTApplication -Name 'Bob''s Tool' -NameMatch Contains -ApplicationType EXE -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'"
+        }
+        It 'maps WinGet installer types to profiles' {
+            (Get-PKSSwitchProfile -Type 'nullsoft').Type | Should -Be 'NSIS'
+            (Get-PKSSwitchProfile -Type 'burn').Install | Should -Be '/quiet /norestart'
+            (Get-PKSSwitchProfile -Type 'whatever').Type | Should -Be 'Unknown'
+        }
+    }
+
+    Context 'Logs and exit codes' {
+        It 'reads CMTrace logs and flags severities' {
+            $log = Join-Path $tmp 'psadt.log'
+            $lines = @(
+                '<![LOG[[Install] :: Starting]LOG]!><time="10:00:00.000+60" date="12-06-2026" component="Open-ADTSession" context="SYSTEM" type="1" thread="1" file="x">'
+                '<![LOG[APT :: low disk]LOG]!><time="10:00:01.000+60" date="12-06-2026" component="APT" context="SYSTEM" type="2" thread="1" file="x">'
+                '<![LOG[Execution failed with exit code [1603].]LOG]!><time="10:00:02.000+60" date="12-06-2026" component="Start-ADTMsiProcess" context="SYSTEM" type="3" thread="1" file="x">'
+                '<![LOG[The installer failed silently]LOG]!><time="10:00:03.000+60" date="12-06-2026" component="Install" context="SYSTEM" type="1" thread="1" file="x">'
+            )
+            [System.IO.File]::WriteAllText($log, ($lines -join "`r`n"))
+            $r = Read-PKSCMTraceLog -Path $log
+            $r | Should -HaveCount 4
+            $r[1].Severity | Should -Be 'Warning'
+            $r[2].Severity | Should -Be 'Error'
+            $r[2].Component | Should -Be 'Start-ADTMsiProcess'
+            $r[3].Severity | Should -Be 'Error?'
+            $r[0].Time | Should -Be '12-06-2026 10:00:00.000'
+        }
+        It 'reads plain text logs' {
+            $log = Join-Path $tmp 'setup.txt'
+            [System.IO.File]::WriteAllText($log, "ok line`r`nERROR something broke`r`nwarning: careful")
+            $r = Read-PKSCMTraceLog -Path $log
+            $r.Severity | Should -Be @('Info', 'Error?', 'Warning')
+        }
+        It 'explains exit code <Code>' -ForEach @(
+            @{ Code = 0;     Match = 'Success';        Ok = $true }
+            @{ Code = 3010;  Match = 'restart';        Ok = $true }
+            @{ Code = 1602;  Match = 'DEFERRAL';       Ok = $false }
+            @{ Code = 1603;  Match = 'Fatal';          Ok = $false }
+            @{ Code = 60001; Match = 'unhandled';      Ok = $false }
+            @{ Code = 69005; Match = '69000-69999';    Ok = $false }
+            @{ Code = 70003; Match = 'closed';         Ok = $false }
+        ) {
+            $i = Get-PKSExitCodeInfo -ExitCode $Code
+            $i.Meaning | Should -Match $Match
+            $i.IsSuccess | Should -Be $Ok
+        }
+    }
+
+    Context 'Script library' {
+        It 'every snippet has a title and category and is valid PowerShell' {
+            $lib = @(Get-PKSScriptLibrary -Path (Join-Path $repoRoot 'PackagerStudio/Scripts'))
+            $lib.Count | Should -BeGreaterOrEqual 10
+            foreach ($s in $lib)
+            {
+                $s.Category | Should -Not -Be 'General' -Because "$($s.File) needs '# Category:'"
+                $s.Title | Should -Not -Be ([System.IO.Path]::GetFileNameWithoutExtension($s.File)) -Because "$($s.File) needs '# Title:'"
+                $errs = $null
+                [void][System.Management.Automation.Language.Parser]::ParseInput($s.Content, [ref]$null, [ref]$errs)
+                @($errs).Count | Should -Be 0 -Because "$($s.File) must parse"
+            }
+        }
+        It 'never creates desktop shortcuts (company policy)' {
+            foreach ($s in Get-PKSScriptLibrary -Path (Join-Path $repoRoot 'PackagerStudio/Scripts'))
+            {
+                $s.Content | Should -Not -Match 'New-ADTShortcut[^\r\n]*envCommonDesktop' -Because $s.File
+            }
+        }
+    }
+
+    Context 'Settings and AI assistant' {
+        It 'defaults to AI off' {
+            (Get-PKSSettings -Path (Join-Path $tmp 'none.json')).AiProvider | Should -Be 'None'
+        }
+        It 'refuses to call an AI when it is off' {
+            { Invoke-PKSAIAssist -Question 'x' -Settings ([pscustomobject]@{ AiProvider = 'None' }) } | Should -Throw '*off*'
+        }
+        It 'sends only metadata and the team rules' {
+            $i = [pscustomobject]@{ FileName = 'setup.exe'; SizeMB = 12; TypeName = 'Inno Setup'; ProductName = 'Tool'; ProductVersion = '1.0'; CompanyName = 'Contoso'; ProductCode = $null }
+            $p = New-PKSAIPrompt -Question 'How?' -InstallerInfo $i
+            $p.User | Should -Match 'Inno Setup'
+            $p.User | Should -Match 'Question: How\?'
+            $p.System | Should -Match 'PSADT'
+            $p.System | Should -Match 'Start Menu shortcuts only'
+        }
+    }
+}
+
+Describe 'Packager Studio window' -Skip:$notWindows {
+    It 'loads the XAML and finds every named control used by the code' {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+        $repoRoot = Split-Path -Path $PSScriptRoot -Parent
+        [xml]$xaml = Get-Content -LiteralPath (Join-Path $repoRoot 'PackagerStudio/UI/MainWindow.xaml') -Raw -Encoding UTF8
+        $window = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+        $window | Should -Not -BeNullOrEmpty
+        $code = Get-Content -LiteralPath (Join-Path $repoRoot 'PackagerStudio/PackagerStudio.ps1') -Raw
+        $used = [regex]::Matches($code, '\$ui\.([A-Za-z0-9]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+        foreach ($n in $used)
+        {
+            $window.FindName($n) | Should -Not -BeNullOrEmpty -Because "the code uses `$ui.$n"
+        }
+        $window.Close()
+    }
+}

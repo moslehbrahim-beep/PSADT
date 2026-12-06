@@ -131,6 +131,7 @@ Assert-True ((Get-MockLog) -match 'DONE') 'Package created'
 Assert-True ((Get-MockLog) -notmatch 'ERROR|WARNING') 'No error or warning while building'
 Assert-True (Test-Path (Join-Path $script:srcFolder "Files\$fileName")) 'Installer copied to Source\Files'
 Assert-True (-not (Test-Path (Join-Path $script:srcFolder 'tests'))) 'Repository tooling not copied into the package'
+Assert-True (-not (Test-Path (Join-Path $script:srcFolder 'PackagerStudio'))) 'Packager Studio not copied into the package'
 Assert-True (Test-Path (Join-Path $script:intuneFolder 'Detect-Application.ps1')) 'Detection script written'
 if ($chkIntuneWin.Checked) { Assert-True (Test-Path (Join-Path $script:intuneFolder "$pkgName.intunewin")) '.intunewin built' }
 

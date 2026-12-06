@@ -41,7 +41,7 @@ Describe 'Packaging Console' {
             }
         }
         It 'excludes repository tooling from packages' {
-            foreach ($i in 'New-ADTPackage-GUI.ps1', 'Create-Shortcut.ps1', 'Packages', 'tests', '.github', '.git')
+            foreach ($i in 'New-ADTPackage-GUI.ps1', 'Create-Shortcut.ps1', 'Packages', 'PackagerStudio', 'tests', '.github', '.git')
             {
                 $ExcludedItems | Should -Contain $i
             }

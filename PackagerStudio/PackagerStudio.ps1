@@ -1,0 +1,474 @@
+﻿<#
+.SYNOPSIS
+    Packager Studio - the packaging team's desktop app (WPF).
+
+.DESCRIPTION
+    Analyze installers, look apps up in the WinGet catalogue (description, latest version, silent switches,
+    official download with SHA256 check), ask the AI assistant, reuse proven PSADT v4 scripts, read logs and
+    explain exit codes, and open the PSADT package wizard.
+
+    All logic lives in PackagerStudio.Core.psm1 (tested); this file is only the user interface.
+
+.NOTES
+    Start it from the Start Menu shortcut (Create-Shortcut.ps1) or:
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File .\PackagerStudio\PackagerStudio.ps1
+#>
+[CmdletBinding()]
+param()
+
+# WPF needs a single-threaded apartment
+if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA')
+{
+    $exe = (Get-Process -Id $PID).Path
+    Start-Process -FilePath $exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$PSCommandPath`"" -WindowStyle Hidden
+    return
+}
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
+
+#region ------------------------------------------------------------ Paths, settings, branding
+$AppRoot = $PSScriptRoot
+$CoreModule = Join-Path $AppRoot 'PackagerStudio.Core.psm1'
+$ScriptsPath = Join-Path $AppRoot 'Scripts'
+Import-Module $CoreModule -Force
+$Settings = Get-PKSSettings
+
+function Get-TemplateRoot
+{
+    if ($Settings.TemplatePath -and (Test-Path -LiteralPath (Join-Path $Settings.TemplatePath 'Invoke-AppDeployToolkit.ps1'))) { return $Settings.TemplatePath }
+    return (Split-Path -Path $AppRoot -Parent)
+}
+$TemplateRoot = Get-TemplateRoot
+
+[xml]$xaml = Get-Content -LiteralPath (Join-Path $AppRoot 'UI\MainWindow.xaml') -Raw -Encoding UTF8
+$window = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$ui = @{}
+foreach ($node in $xaml.SelectNodes('//*[@*[local-name()="Name"]]'))
+{
+    $name = ($node.Attributes | Where-Object { $_.LocalName -eq 'Name' } | Select-Object -First 1).Value
+    $ctl = $window.FindName($name)
+    if ($ctl) { $ui[$name] = $ctl }
+}
+
+$CompanyName = 'Your Company'
+$PsadtVersion = 'unknown'
+try
+{
+    $cfg = Import-PowerShellDataFile -Path (Join-Path $TemplateRoot 'Config\config.psd1')
+    if ($cfg.Toolkit.CompanyName) { $CompanyName = [string]$cfg.Toolkit.CompanyName }
+    if ($null -ne $cfg.UI.FluentAccentColor)
+    {
+        $argb = [int64]$cfg.UI.FluentAccentColor; if ($argb -lt 0) { $argb += 4294967296 }
+        $color = [System.Windows.Media.Color]::FromRgb([byte](($argb -shr 16) -band 0xFF), [byte](($argb -shr 8) -band 0xFF), [byte]($argb -band 0xFF))
+        $window.Resources['Accent'] = New-Object System.Windows.Media.SolidColorBrush $color
+    }
+    $tpl = [System.IO.File]::ReadAllText((Join-Path $TemplateRoot 'Invoke-AppDeployToolkit.ps1'))
+    if ($tpl -match "DeployAppScriptVersion\s*=\s*'([^']+)'") { $PsadtVersion = $Matches[1] }
+}
+catch { Write-Verbose "Branding not loaded: $($_.Exception.Message)" }
+
+$logo = Join-Path $TemplateRoot 'Assets\AppIcon.png'
+if (Test-Path -LiteralPath $logo)
+{
+    $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+    $bmp.BeginInit(); $bmp.CacheOption = 'OnLoad'; $bmp.UriSource = New-Object System.Uri $logo; $bmp.EndInit()
+    $ui.ImgLogo.Source = $bmp
+    $window.Icon = $bmp
+}
+$ui.TxtCompany.Text = $CompanyName
+$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.1"
+$window.Title = "Packager Studio - $CompanyName"
+#endregion
+
+#region ------------------------------------------------------------ Helpers
+function Set-Status([string]$Text) { $ui.TxtStatus.Text = $Text }
+
+function Show-Error([string]$Text)
+{
+    Set-Status "Error: $Text"
+    [void][System.Windows.MessageBox]::Show($window, $Text, 'Packager Studio', 'OK', 'Warning')
+}
+
+function Copy-Text([string]$Text, [string]$What = 'Text')
+{
+    if ($Text) { [System.Windows.Clipboard]::SetText($Text); Set-Status "$What copied to the clipboard." }
+}
+
+function Open-Url([string]$Url)
+{
+    if ($Url -match '^https?://') { Start-Process $Url } else { Set-Status 'No link available.' }
+}
+
+# Background work so the window never freezes: each job runs in its own runspace with the core module.
+$script:Jobs = New-Object System.Collections.ArrayList
+$script:Timer = New-Object System.Windows.Threading.DispatcherTimer
+$script:Timer.Interval = [TimeSpan]::FromMilliseconds(150)
+$script:Timer.Add_Tick({
+        foreach ($job in @($script:Jobs))
+        {
+            if (-not $job.Handle.IsCompleted) { continue }
+            [void]$script:Jobs.Remove($job)
+            $result = $null; $err = $null
+            try
+            {
+                $result = $job.PS.EndInvoke($job.Handle)
+                if ($job.PS.Streams.Error.Count -gt 0 -and -not $result) { $err = $job.PS.Streams.Error[0].Exception.Message }
+            }
+            catch
+            {
+                $err = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+            }
+            finally { $job.PS.Dispose() }
+            try { & $job.OnDone $result $err } catch { Show-Error $_.Exception.Message }
+        }
+        if ($script:Jobs.Count -eq 0) { $script:Timer.Stop(); $ui.Busy.Visibility = 'Collapsed' }
+    })
+
+function Start-Work
+{
+    param([string]$Status, [scriptblock]$Work, [hashtable]$Params = @{}, [scriptblock]$OnDone)
+    $ps = [System.Management.Automation.PowerShell]::Create()
+    [void]$ps.AddScript({
+            param($ModulePath, $WorkText, $Params)
+            $ProgressPreference = 'SilentlyContinue'
+            Import-Module $ModulePath
+            & ([scriptblock]::Create($WorkText)) @Params
+        }).AddArgument($CoreModule).AddArgument($Work.ToString()).AddArgument($Params)
+    [void]$script:Jobs.Add([pscustomobject]@{ PS = $ps; Handle = $ps.BeginInvoke(); OnDone = $OnDone })
+    $ui.Busy.Visibility = 'Visible'
+    Set-Status $Status
+    $script:Timer.Start()
+}
+
+$Pages = @{ Home = 'PageHome'; Analyze = 'PageAnalyze'; Catalog = 'PageCatalog'; Ai = 'PageAi'; Scripts = 'PageScripts'; Logs = 'PageLogs'; Package = 'PagePackage'; Settings = 'PageSettings' }
+function Show-Page([string]$Name)
+{
+    foreach ($p in $Pages.Keys) { $ui[$Pages[$p]].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' } }
+    $nav = $ui["Nav$Name"]
+    if ($nav -and -not $nav.IsChecked) { $nav.IsChecked = $true }
+}
+foreach ($p in $Pages.Keys)
+{
+    $ui["Nav$p"].Tag = $p
+    $ui["Nav$p"].Add_Checked({ param($s, $e) Show-Page $s.Tag })
+}
+
+$script:LastInstaller = $null
+$script:LastManifest = $null
+$script:LastAdvice = $null
+$script:CurrentLog = @()
+#endregion
+
+#region ------------------------------------------------------------ Home
+$ui.TxtWelcome.Text = "Welcome, $([System.Environment]::UserName)"
+$wingetOk = [bool](Get-Command -Name winget.exe -ErrorAction SilentlyContinue) -or [bool](Get-Command -Name Find-WinGetPackage -ErrorAction SilentlyContinue)
+$ui.TxtEnv.Text = @(
+    "Template: $TemplateRoot  (PSADT $PsadtVersion)"
+    "Windows $([System.Environment]::OSVersion.Version)  |  PowerShell $($PSVersionTable.PSVersion)"
+    "WinGet catalogue: $(if ($wingetOk) { 'available' } else { 'winget not found - install App Installer to use the catalogue' })"
+    "AI assistant: $(if ($Settings.AiProvider -and $Settings.AiProvider -ne 'None') { $Settings.AiProvider } else { 'off (Settings)' })"
+) -join "`n"
+$ui.TileAnalyze.Add_Click({ Show-Page Analyze })
+$ui.TileCatalog.Add_Click({ Show-Page Catalog; $ui.TxtSearch.Focus() })
+$ui.TileAi.Add_Click({ Show-Page Ai })
+$ui.TileScripts.Add_Click({ Show-Page Scripts })
+$ui.TileLogs.Add_Click({ Show-Page Logs })
+$ui.TilePackage.Add_Click({ Show-Page Package })
+#endregion
+
+#region ------------------------------------------------------------ Analyze
+function Start-Analysis([string]$Path)
+{
+    Start-Work -Status "Analyzing $([System.IO.Path]::GetFileName($Path))..." -Params @{ Path = $Path } -Work {
+        param($Path) Get-PKSInstallerInfo -Path $Path
+    } -OnDone {
+        param($r, $err)
+        if ($err) { Show-Error $err; return }
+        $i = @($r)[0]
+        $script:LastInstaller = $i
+        $ui.CardAnalysis.Visibility = 'Visible'
+        $ui.TxtAnTitle.Text = "$($i.FileName)  ($($i.SizeMB) MB)"
+        $ui.AnType.Text = $i.TypeName
+        $ui.AnProduct.Text = (@($i.ProductName, $i.ProductVersion, $(if ($i.CompanyName) { "- $($i.CompanyName)" })) -join ' ').Trim()
+        $ui.AnProductCode.Text = if ($i.ProductCode) { "$($i.ProductCode)   (UpgradeCode $($i.UpgradeCode))" } else { 'n/a' }
+        $ui.AnSwitches.Text = $i.InstallSwitches
+        $ui.AnUninstall.Text = $i.UninstallHint
+        $ui.AnNotes.Text = $i.Notes
+        $ui.AnEvidence.Text = $i.Evidence
+        $ui.AnCode.Text = "## Install`r`n$($i.PsadtInstall)`r`n`r`n## Uninstall`r`n$($i.PsadtUninstall)" +
+        $(if ($i.ProductCode) { "`r`n`r`n## Detection (Intune): MSI Product Code $($i.ProductCode)" } else { '' })
+        Set-Status "Detected: $($i.TypeName)."
+    }
+}
+$ui.DropZone.Add_DragOver({ param($s, $e) $e.Effects = 'Copy'; $e.Handled = $true })
+$ui.DropZone.Add_Drop({
+        param($s, $e)
+        $files = $e.Data.GetData([System.Windows.DataFormats]::FileDrop)
+        if ($files) { Start-Analysis -Path @($files)[0] }
+    })
+$ui.BtnBrowseInstaller.Add_Click({
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Filter = 'Installers (*.msi;*.exe;*.msix;*.appx;*.msp)|*.msi;*.exe;*.msix;*.appx;*.msp|All files (*.*)|*.*'
+        if ($dlg.ShowDialog($window)) { Start-Analysis -Path $dlg.FileName }
+    })
+$ui.BtnAnCopy.Add_Click({ Copy-Text $ui.AnCode.Text 'PSADT code' })
+$ui.BtnAnWinget.Add_Click({
+        $i = $script:LastInstaller
+        $q = if ($i -and $i.ProductName) { $i.ProductName -replace '\s+\d[\d\.]*.*$', '' } elseif ($i) { [System.IO.Path]::GetFileNameWithoutExtension($i.FileName) -replace '[-_ ]?v?\d[\d\.]*.*$', '' } else { '' }
+        Show-Page Catalog; $ui.TxtSearch.Text = $q; Start-Search
+    })
+$ui.BtnAnAi.Add_Click({
+        $i = $script:LastInstaller
+        Show-Page Ai
+        if ($i) { $ui.TxtAiQuestion.Text = "How do I silently install and uninstall $(if ($i.ProductName) { $i.ProductName } else { $i.FileName }) ($($i.TypeName)) with PSADT v4, and how should Intune detect it?" }
+    })
+#endregion
+
+#region ------------------------------------------------------------ Catalogue
+foreach ($a in 'x64', 'x86', 'arm64') { [void]$ui.CmbArch.Items.Add($a) }
+$ui.CmbArch.SelectedItem = if ($Settings.Architecture) { $Settings.Architecture } else { 'x64' }
+
+function Start-Search
+{
+    $q = $ui.TxtSearch.Text.Trim()
+    if (-not $q) { return }
+    Start-Work -Status "Searching the catalogue for '$q'..." -Params @{ Query = $q } -Work {
+        param($Query) Find-PKSWingetPackage -Query $Query
+    } -OnDone {
+        param($r, $err)
+        if ($err) { Show-Error $err; return }
+        $ui.LstResults.ItemsSource = @($r)
+        Set-Status "$(@($r).Count) result(s)."
+    }
+}
+
+function Show-Advice
+{
+    $m = $script:LastManifest
+    if (-not $m) { return }
+    $a = Get-PKSPackagingAdvice -Manifest $m -Architecture $ui.CmbArch.SelectedItem
+    $script:LastAdvice = $a
+    if (-not $a.Installer) { $ui.AdvSummary.Text = 'No installer in the catalogue.'; return }
+    $ui.AdvSummary.Text = "Installer: $($a.Installer.Architecture) $($a.Installer.Type) ($($a.FileName))  |  Context: $($a.Context)  |  Silent: $($a.SilentSwitches)`nDetection: $($a.Detection)"
+    $ui.AdvCode.Text = "## Install`r`n$($a.PsadtInstall)`r`n`r`n## Uninstall`r`n$($a.PsadtUninstall)`r`n`r`n## Notes: $($a.Notes)"
+    $ui.AdvWarnings.Text = (@($a.Warnings) | ForEach-Object { "! $_" }) -join "`n"
+}
+
+$ui.BtnSearch.Add_Click({ Start-Search })
+$ui.TxtSearch.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { Start-Search } })
+$ui.CmbArch.Add_SelectionChanged({ Show-Advice })
+$ui.LstResults.Add_SelectionChanged({
+        $sel = $ui.LstResults.SelectedItem
+        if (-not $sel) { return }
+        Start-Work -Status "Reading the catalogue entry of $($sel.Id)..." -Params @{ Id = $sel.Id; Version = $sel.Version } -Work {
+            param($Id, $Version)
+            $v = if ($Version -and $Version -notmatch '^(Unknown|<|$)') { $Version } else { $null }
+            Get-PKSWingetManifest -Id $Id -Version $v
+        } -OnDone {
+            param($r, $err)
+            if ($err) { Show-Error "Could not read the catalogue entry: $err"; return }
+            $m = @($r)[0]
+            $script:LastManifest = $m
+            $ui.PanelApp.Visibility = 'Visible'
+            $ui.AppTitle.Text = "$($m.Name) $($m.Version)"
+            $ui.AppMeta.Text = "$($m.Publisher)  |  $($m.Id)  |  License: $($m.License)  |  Released: $($m.ReleaseDate)"
+            $ui.AppDesc.Text = $m.Description
+            $ui.GridInstallers.ItemsSource = @($m.Installers)
+            Show-Advice
+            Set-Status "Latest version in the catalogue: $($m.Version)."
+        }
+    })
+$ui.BtnAppHome.Add_Click({ if ($script:LastManifest) { Open-Url $script:LastManifest.Homepage } })
+$ui.BtnAppNotes.Add_Click({ if ($script:LastManifest) { Open-Url $script:LastManifest.ReleaseNotesUrl } })
+$ui.BtnAdvCopy.Add_Click({ Copy-Text $ui.AdvCode.Text 'PSADT code' })
+$ui.BtnAppAi.Add_Click({
+        $m = $script:LastManifest
+        Show-Page Ai
+        if ($m) { $ui.TxtAiQuestion.Text = "How do I package $($m.Name) $($m.Version) for Intune with PSADT v4 (silent install, uninstall, detection, pitfalls)?" }
+    })
+$ui.BtnDownload.Add_Click({
+        $a = $script:LastAdvice; $m = $script:LastManifest
+        if (-not $a -or -not $a.Installer.Url -or $a.Installer.Url -notmatch '^https://') { Show-Error 'No HTTPS download link for this installer.'; return }
+        $dest = Join-Path ([System.Environment]::GetFolderPath('UserProfile')) "Downloads\PackagerStudio\$($m.Id)\$($m.Version)\$($a.FileName)"
+        Start-Work -Status "Downloading $($a.FileName)..." -Params @{ Url = $a.Installer.Url; Sha = $a.Installer.Sha256; Dest = $dest } -Work {
+            param($Url, $Sha, $Dest)
+            New-Item -ItemType Directory -Path (Split-Path $Dest -Parent) -Force | Out-Null
+            Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing -UserAgent 'PackagerStudio'
+            $hash = (Get-FileHash -LiteralPath $Dest -Algorithm SHA256).Hash
+            [pscustomobject]@{ Path = $Dest; Hash = $hash; Ok = ($Sha -and $hash -eq $Sha.ToUpper()) }
+        } -OnDone {
+            param($r, $err)
+            if ($err) { Show-Error "Download failed: $err"; return }
+            $d = @($r)[0]
+            if ($d.Ok) { Set-Status "Downloaded and verified (SHA256 matches the catalogue): $($d.Path)" }
+            else { Show-Error "Downloaded, but the SHA256 does NOT match the catalogue. Do not use this file.`n$($d.Path)" }
+            Start-Process explorer.exe -ArgumentList "/select,`"$($d.Path)`""
+        }
+    })
+#endregion
+
+#region ------------------------------------------------------------ AI assistant
+function Update-AiStatus
+{
+    $ui.TxtAiStatus.Text = if ($Settings.AiProvider -and $Settings.AiProvider -ne 'None') {
+        "Provider: $($Settings.AiProvider) $(if ($Settings.AiModel) { "($($Settings.AiModel))" }). Only your question and the app metadata are sent. Always test what the assistant suggests."
+    } else { 'The AI assistant is off. Choose the AI service approved by your company in Settings.' }
+}
+Update-AiStatus
+function Start-Ask([string]$Question)
+{
+    if (-not $Question.Trim()) { return }
+    $ui.TxtAiAnswer.Text = 'Thinking...'
+    Start-Work -Status 'Asking the AI assistant...' -Params @{
+        Question = $Question
+        Installer = $(if ($ui.ChkAiInstaller.IsChecked) { $script:LastInstaller })
+        Manifest = $(if ($ui.ChkAiApp.IsChecked) { $script:LastManifest })
+        Settings = $Settings
+    } -Work {
+        param($Question, $Installer, $Manifest, $Settings)
+        Invoke-PKSAIAssist -Question $Question -InstallerInfo $Installer -Manifest $Manifest -Settings $Settings
+    } -OnDone {
+        param($r, $err)
+        if ($err) { $ui.TxtAiAnswer.Text = ''; Show-Error $err; return }
+        $ui.TxtAiAnswer.Text = (@($r) -join "`n") -replace "`r?`n", "`r`n"
+        Set-Status 'Answer received - review and test before use.'
+    }
+}
+$ui.BtnAsk.Add_Click({ Start-Ask $ui.TxtAiQuestion.Text })
+$ui.BtnQ1.Add_Click({ $ui.TxtAiQuestion.Text = 'What are the silent install and uninstall commands, and the PSADT v4 code?'; Start-Ask $ui.TxtAiQuestion.Text })
+$ui.BtnQ2.Add_Click({ $ui.TxtAiQuestion.Text = 'What is the most reliable Intune detection method for this app?'; Start-Ask $ui.TxtAiQuestion.Text })
+$ui.BtnQ3.Add_Click({ $ui.TxtAiQuestion.Text = 'What are the known pitfalls when installing this app as SYSTEM via Intune (per-user settings, licences, services, reboots)?'; Start-Ask $ui.TxtAiQuestion.Text })
+$ui.BtnAiCopy.Add_Click({ Copy-Text $ui.TxtAiAnswer.Text 'Answer' })
+#endregion
+
+#region ------------------------------------------------------------ Script library
+$script:AllScripts = @(Get-PKSScriptLibrary -Path $ScriptsPath | Select-Object *, @{ n = 'Display'; e = { "[$($_.Category)]  $($_.Title)" } })
+$ui.LstScripts.DisplayMemberPath = 'Display'
+function Update-ScriptList
+{
+    $f = $ui.TxtScriptFilter.Text.Trim()
+    $ui.LstScripts.ItemsSource = @($script:AllScripts | Where-Object { -not $f -or $_.Title -like "*$f*" -or $_.Category -like "*$f*" -or $_.Content -like "*$f*" })
+}
+Update-ScriptList
+$ui.TxtScriptFilter.Add_TextChanged({ Update-ScriptList })
+$ui.LstScripts.Add_SelectionChanged({
+        $s = $ui.LstScripts.SelectedItem
+        if (-not $s) { return }
+        $ui.ScriptTitle.Text = $s.Title
+        $ui.ScriptMeta.Text = "$($s.Category)  |  Phase: $($s.Phase)  |  $($s.Description)"
+        $ui.ScriptCode.Text = (($s.Content -split "`r?`n") | Where-Object { $_ -notmatch '^#\s*(Title|Category|Phase|Description):' }) -join "`r`n"
+    })
+$ui.BtnScriptCopy.Add_Click({ Copy-Text $ui.ScriptCode.Text.Trim() 'Script' })
+$ui.BtnScriptFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$ScriptsPath`"" })
+#endregion
+
+#region ------------------------------------------------------------ Logs & exit codes
+function Update-LogView
+{
+    $f = $ui.TxtLogFilter.Text.Trim()
+    $errOnly = [bool]$ui.ChkErrorsOnly.IsChecked
+    $ui.GridLog.ItemsSource = @($script:CurrentLog | Where-Object {
+            (-not $errOnly -or $_.Severity -ne 'Info') -and (-not $f -or $_.Message -like "*$f*" -or $_.Component -like "*$f*")
+        })
+}
+function Open-Log([string]$Folder)
+{
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Filter = 'Logs (*.log;*.txt)|*.log;*.txt|All files (*.*)|*.*'
+    if ($Folder -and (Test-Path -LiteralPath $Folder)) { $dlg.InitialDirectory = $Folder }
+    if (-not $dlg.ShowDialog($window)) { return }
+    Start-Work -Status "Reading $($dlg.SafeFileName)..." -Params @{ Path = $dlg.FileName } -Work {
+        param($Path) Read-PKSCMTraceLog -Path $Path -Tail 20000
+    } -OnDone {
+        param($r, $err)
+        if ($err) { Show-Error $err; return }
+        $script:CurrentLog = @($r)
+        Update-LogView
+        $errors = @($script:CurrentLog | Where-Object { $_.Severity -like 'Error*' }).Count
+        Set-Status "$($script:CurrentLog.Count) lines, $errors error line(s)."
+    }
+}
+$ui.BtnLogOpen.Add_Click({ Open-Log "$env:SystemRoot\Logs\Software" })
+$ui.BtnLogPsadt.Add_Click({ Open-Log "$env:SystemRoot\Logs\Software" })
+$ui.BtnLogIme.Add_Click({ Open-Log "$env:ProgramData\Microsoft\IntuneManagementExtension\Logs" })
+$ui.TxtLogFilter.Add_TextChanged({ Update-LogView })
+$ui.ChkErrorsOnly.Add_Click({ Update-LogView })
+$ui.BtnExplain.Add_Click({
+        $code = 0
+        if (-not [int64]::TryParse($ui.TxtExitCode.Text.Trim(), [ref]$code))
+        {
+            try { $code = [int64][System.Convert]::ToInt32($ui.TxtExitCode.Text.Trim(), 16) } catch { $ui.TxtExitMeaning.Text = 'Enter a number (e.g. 1603) or hexadecimal (e.g. 0x80070005).'; return }
+        }
+        $info = Get-PKSExitCodeInfo -ExitCode $code
+        $ui.TxtExitMeaning.Text = "$(if ($info.IsSuccess) { 'SUCCESS - ' })$($info.Meaning)"
+    })
+$ui.TxtExitCode.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { $ui.BtnExplain.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Button]::ClickEvent))) } })
+$ui.BtnMarkers.Add_Click({
+        $rows = foreach ($hive in 'HKLM', 'HKCU')
+        {
+            $root = "$($hive):\SOFTWARE\PSADT-Deployments"
+            if (-not (Test-Path $root)) { continue }
+            foreach ($k in Get-ChildItem $root)
+            {
+                $p = Get-ItemProperty $k.PSPath
+                [pscustomobject]@{
+                    Line = $hive; Time = $p.Date; Component = $p.DeploymentType
+                    Severity = switch ($p.Result) { 'Success' { 'Info' } 'Failed' { 'Error' } default { 'Warning' } }
+                    Message = "$($p.AppVendor) $($p.AppName) $($p.AppVersion) - $($p.Result) (exit code $($p.ExitCode))"
+                }
+            }
+        }
+        $script:CurrentLog = @($rows | Sort-Object Time -Descending)
+        Update-LogView
+        Set-Status "$($script:CurrentLog.Count) deployment result(s) recorded on this PC."
+    })
+#endregion
+
+#region ------------------------------------------------------------ New package
+function Update-PackagePage
+{
+    $wizard = Join-Path $TemplateRoot 'New-ADTPackage-GUI.ps1'
+    $ui.TxtTemplatePath.Text = if (Test-Path -LiteralPath $wizard) { "Template: $TemplateRoot  (PSADT $PsadtVersion)" } else { "Package wizard not found in $TemplateRoot - set the template folder in Settings." }
+    $ui.BtnOpenWizard.IsEnabled = Test-Path -LiteralPath $wizard
+}
+Update-PackagePage
+$ui.BtnOpenWizard.Add_Click({
+        $exe = (Get-Process -Id $PID).Path
+        Start-Process -FilePath $exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Minimized -File `"$(Join-Path $TemplateRoot 'New-ADTPackage-GUI.ps1')`""
+        Set-Status 'Package wizard opened.'
+    })
+$ui.BtnOpenPackages.Add_Click({ $p = Join-Path $TemplateRoot 'Packages'; if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p | Out-Null }; Start-Process explorer.exe -ArgumentList "`"$p`"" })
+$ui.BtnOpenTemplate.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$TemplateRoot`"" })
+#endregion
+
+#region ------------------------------------------------------------ Settings
+foreach ($p in 'None', 'AzureOpenAI', 'Anthropic', 'OpenAICompatible') { [void]$ui.CmbAiProvider.Items.Add($p) }
+foreach ($a in 'x64', 'x86', 'arm64') { [void]$ui.CmbSetArch.Items.Add($a) }
+function Show-Settings
+{
+    $ui.CmbAiProvider.SelectedItem = if ($Settings.AiProvider) { $Settings.AiProvider } else { 'None' }
+    $ui.TxtAiEndpoint.Text = $Settings.AiEndpoint
+    $ui.TxtAiModel.Text = $Settings.AiModel
+    $ui.TxtSetTemplate.Text = $Settings.TemplatePath
+    $ui.CmbSetArch.SelectedItem = if ($Settings.Architecture) { $Settings.Architecture } else { 'x64' }
+}
+Show-Settings
+$ui.BtnSaveSettings.Add_Click({
+        $Settings.AiProvider = [string]$ui.CmbAiProvider.SelectedItem
+        $Settings.AiEndpoint = $ui.TxtAiEndpoint.Text.Trim()
+        $Settings.AiModel = $ui.TxtAiModel.Text.Trim()
+        $Settings.TemplatePath = $ui.TxtSetTemplate.Text.Trim()
+        $Settings.Architecture = [string]$ui.CmbSetArch.SelectedItem
+        Save-PKSSettings -Settings $Settings -ApiKey $ui.PwdAiKey.SecurePassword
+        $ui.PwdAiKey.Clear()
+        $script:TemplateRoot = Get-TemplateRoot
+        Update-AiStatus; Update-PackagePage
+        Set-Status 'Settings saved.'
+    })
+$ui.BtnTestAi.Add_Click({ Show-Page Ai; $ui.TxtAiQuestion.Text = 'Reply with one sentence: which PSADT v4 function installs an MSI?'; Start-Ask $ui.TxtAiQuestion.Text })
+#endregion
+
+$window.Dispatcher.Add_UnhandledException({ param($s, $e) $e.Handled = $true; Show-Error $e.Exception.Message })
+Show-Page Home
+[void]$window.ShowDialog()

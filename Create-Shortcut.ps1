@@ -1,10 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    Creates shortcuts to the PSADT Packaging Console (in this folder and in your Start Menu).
+    Creates the Start Menu shortcuts for the packaging tools (Packager Studio and the package wizard).
 
 .DESCRIPTION
-    Recommended instead of compiling the GUI with PS2EXE: PS2EXE binaries are reliably flagged by
-    Microsoft Defender for Endpoint. The shortcut simply starts the signed Windows PowerShell with the script.
+    Recommended instead of compiling the GUIs with PS2EXE: PS2EXE binaries are reliably flagged by
+    Microsoft Defender for Endpoint. The shortcuts simply start the signed Windows PowerShell with the scripts.
+    Shortcuts go to the Start Menu only (company policy: no desktop shortcuts), plus a copy in this folder.
 
 .EXAMPLE
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Create-Shortcut.ps1
@@ -15,31 +16,34 @@ param([switch]$NoStartMenu)
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$gui = Join-Path -Path $root -ChildPath 'New-ADTPackage-GUI.ps1'
-if (-not (Test-Path -LiteralPath $gui)) { throw "New-ADTPackage-GUI.ps1 not found in $root" }
 
 $company = 'Your Company'
-try { $company = (Import-PowerShellDataFile -Path (Join-Path $root 'Config\config.psd1')).Toolkit.CompanyName } catch { }
-$name = "$company Packaging Console"
+try { $company = (Import-PowerShellDataFile -Path (Join-Path $root 'Config\config.psd1')).Toolkit.CompanyName } catch { Write-Verbose 'Company name not found in config.psd1 - using the default.' }
 
 # Files copied from a share or a zip are often blocked (Mark of the Web).
-Get-ChildItem -LiteralPath $root -Filter '*.ps1' | Unblock-File
+Get-ChildItem -LiteralPath $root -Recurse -Include '*.ps1', '*.psm1', '*.psd1', '*.xaml' -File | Unblock-File
 
 $ps = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$arguments = "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Minimized -File `"$gui`""
-
-$targets = @(Join-Path -Path $root -ChildPath "$name.lnk")
-if (-not $NoStartMenu) { $targets += Join-Path -Path ([Environment]::GetFolderPath('Programs')) -ChildPath "$name.lnk" }
+$tools = @(
+    @{ Name = "$company Packager Studio"; Script = Join-Path $root 'PackagerStudio\PackagerStudio.ps1'; Description = 'Analyze installers, find apps and switches, AI assistant, scripts, logs' }
+    @{ Name = "$company Packaging Console"; Script = Join-Path $root 'New-ADTPackage-GUI.ps1'; Description = 'Build PSAppDeployToolkit packages' }
+)
 
 $shell = New-Object -ComObject WScript.Shell
-foreach ($lnkPath in $targets)
+foreach ($tool in $tools)
 {
-    $lnk = $shell.CreateShortcut($lnkPath)
-    $lnk.TargetPath = $ps
-    $lnk.Arguments = $arguments
-    $lnk.WorkingDirectory = $root
-    $lnk.IconLocation = "$ps,0"
-    $lnk.Description = "$name - build PSAppDeployToolkit packages"
-    $lnk.Save()
-    Write-Host "Shortcut created: $lnkPath"
+    if (-not (Test-Path -LiteralPath $tool.Script)) { Write-Warning "Not found, skipped: $($tool.Script)"; continue }
+    $targets = @(Join-Path -Path $root -ChildPath "$($tool.Name).lnk")
+    if (-not $NoStartMenu) { $targets += Join-Path -Path ([Environment]::GetFolderPath('Programs')) -ChildPath "$($tool.Name).lnk" }
+    foreach ($lnkPath in $targets)
+    {
+        $lnk = $shell.CreateShortcut($lnkPath)
+        $lnk.TargetPath = $ps
+        $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Minimized -File `"$($tool.Script)`""
+        $lnk.WorkingDirectory = Split-Path -Path $tool.Script -Parent
+        $lnk.IconLocation = "$ps,0"
+        $lnk.Description = $tool.Description
+        $lnk.Save()
+        Write-Output "Shortcut created: $lnkPath"
+    }
 }

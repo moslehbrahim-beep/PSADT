@@ -41,7 +41,8 @@ jobs:
           $results = @(Invoke-ScriptAnalyzer -Path ./New-ADTPackage-GUI.ps1 -Severity Warning, Error) +
                      @(Invoke-ScriptAnalyzer -Path ./Create-Shortcut.ps1 -Severity Warning, Error) +
                      @(Invoke-ScriptAnalyzer -Path ./PSAppDeployToolkit.Extensions/PSAppDeployToolkit.Extensions.psm1 -Severity Warning, Error) +
-                     @(Invoke-ScriptAnalyzer -Path ./tests -Recurse -Severity Error)
+                     @(Invoke-ScriptAnalyzer -Path ./tests -Recurse -Severity Error) +
+                     @(Invoke-ScriptAnalyzer -Path ./PackagerStudio -Recurse -Severity Error)
           foreach ($r in $results) {
             $level = if ("$($r.Severity)" -in 'Error', 'ParseError') { 'error' } else { 'warning' }
             Write-Host "::$level file=$($r.ScriptPath),line=$($r.Line),title=$($r.RuleName)::$($r.Message)"

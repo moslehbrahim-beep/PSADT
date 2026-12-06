@@ -120,6 +120,27 @@ lists what went wrong, and a Remediation can report it for the whole fleet.
 The settings at the top of the module (`$Script:APTConfig`: log prefix, marker registry key, auto-marker on/off)
 are marked `EDIT ME`. Custom exit codes use the 70000–79999 range reserved for extensions.
 
+## 7. Packager Studio (desktop app for packagers)
+
+`PackagerStudio\` is a modern Windows app (PowerShell + WPF) that brings every packaging tool together.
+Run `Create-Shortcut.ps1` once: it adds **<Company> Packager Studio** and **<Company> Packaging Console** to the Start Menu.
+
+| Section | What it does |
+|---|---|
+| **Analyze installer** | Drop an MSI/EXE/MSIX: detects the technology (MSI, WiX Burn, Inno Setup, NSIS, InstallShield, Advanced Installer, Setup Factory, InstallAnywhere, Squirrel, Wise, 7-Zip SFX), reads the MSI ProductCode/UpgradeCode, suggests silent switches, tips and the PSADT v4 install/uninstall code. Runs locally, nothing is sent anywhere |
+| **App catalogue** | Searches the public WinGet catalogue: description, publisher, licence, **latest version**, every installer with its silent switches and ProductCode, a recommended packaging (prefers the machine-wide MSI), and **downloads the official installer with SHA256 verification** |
+| **AI assistant** | Optional. Uses the AI service your company approves (Azure OpenAI, Anthropic or any OpenAI-compatible endpoint). Sends only the question and app metadata. It's off until configured, and the key is stored encrypted (DPAPI) |
+| **Script library** | Ready-to-paste PSADT v4 snippets following the team rules (Start Menu shortcuts only, SID permissions, HKCU for all users, Active Setup, prerequisites, licences, firewall...). Add your own `.ps1` files to `PackagerStudio\Scripts` |
+| **Logs & exit codes** | CMTrace-style viewer for PSADT / Intune (IME) / MSI logs with errors highlighted, filter, exit code explainer (MSI, PSADT 600xx, APT 700xx), and the deployment results recorded on the PC |
+| **New package** | Opens the package wizard and the Packages folder |
+
+The logic lives in `PackagerStudio.Core.psm1` (no UI), covered by `tests\PackagerStudio.Tests.ps1`. You can also use it from a prompt:
+```powershell
+Import-Module .\PackagerStudio\PackagerStudio.Core.psm1
+Get-PKSInstallerInfo -Path C:\Sources\setup.exe
+Get-PKSWingetManifest -Id '7zip.7zip' | Get-PKSPackagingAdvice
+```
+
 ## Notes
 
 - Logs on devices: `C:\Windows\Logs\Software` (System) / `C:\ProgramData\Logs\Software` (User).

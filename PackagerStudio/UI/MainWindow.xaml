@@ -1,0 +1,467 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Packager Studio" Width="1240" Height="800" MinWidth="1000" MinHeight="640"
+        WindowStartupLocation="CenterScreen" Background="#F4F6F9" FontFamily="Segoe UI" FontSize="13">
+    <Window.Resources>
+        <SolidColorBrush x:Key="Accent" Color="#0078D4"/>
+        <SolidColorBrush x:Key="Sidebar" Color="#1B2430"/>
+        <SolidColorBrush x:Key="Muted" Color="#6B7280"/>
+
+        <Style x:Key="NavButton" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="#C9D1DC"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Margin" Value="8,2"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="GroupName" Value="Nav"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" CornerRadius="6" Padding="14,10" Background="Transparent">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2A3644"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Accent}"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="18"/>
+            <Setter Property="Margin" Value="0,0,0,14"/>
+            <Setter Property="BorderBrush" Value="#E3E7ED"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+
+        <Style x:Key="Primary" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource Accent}"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Padding" Value="16,7"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.88"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.45"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="Secondary" TargetType="Button" BasedOn="{StaticResource Primary}">
+            <Setter Property="Background" Value="#E8EDF3"/>
+            <Setter Property="Foreground" Value="#1B2430"/>
+        </Style>
+
+        <Style x:Key="H1" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="24"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#1B2430"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+        <Style x:Key="H2" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#1B2430"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+        <Style x:Key="Sub" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,0,0,16"/>
+        </Style>
+        <Style x:Key="Label" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="Margin" Value="0,4,12,4"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
+        <Style x:Key="Value" TargetType="TextBox">
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,4"/>
+        </Style>
+        <Style x:Key="Code" TargetType="TextBox">
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="Background" Value="#0F172A"/>
+            <Setter Property="Foreground" Value="#E2E8F0"/>
+            <Setter Property="Padding" Value="10"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="TextWrapping" Value="NoWrap"/>
+            <Setter Property="HorizontalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+        </Style>
+        <Style x:Key="Input" TargetType="TextBox">
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="BorderBrush" Value="#CBD3DD"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="232"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="30"/>
+        </Grid.RowDefinitions>
+
+        <!-- ============================== SIDEBAR ============================== -->
+        <Border Grid.Column="0" Grid.RowSpan="2" Background="{StaticResource Sidebar}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="18,20,12,22">
+                    <Image x:Name="ImgLogo" Width="40" Height="40" Margin="0,0,10,0"/>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Packager Studio" Foreground="White" FontSize="17" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="TxtCompany" Text="Your Company" Foreground="#8B98A8" FontSize="12"/>
+                    </StackPanel>
+                </StackPanel>
+                <TextBlock DockPanel.Dock="Bottom" x:Name="TxtVersion" Foreground="#6B7686" FontSize="11" Margin="20,0,0,14" Text="PSADT 4.1.8"/>
+                <StackPanel>
+                    <RadioButton x:Name="NavHome" Style="{StaticResource NavButton}" Content="&#xE80F;   Home" FontFamily="Segoe MDL2 Assets, Segoe UI" IsChecked="True"/>
+                    <RadioButton x:Name="NavAnalyze" Style="{StaticResource NavButton}" Content="&#xE721;   Analyze installer" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
+                    <RadioButton x:Name="NavCatalog" Style="{StaticResource NavButton}" Content="&#xE774;   App catalogue" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
+                    <RadioButton x:Name="NavAi" Style="{StaticResource NavButton}" Content="&#xE99A;   AI assistant" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
+                    <RadioButton x:Name="NavScripts" Style="{StaticResource NavButton}" Content="&#xE943;   Script library" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
+                    <RadioButton x:Name="NavLogs" Style="{StaticResource NavButton}" Content="&#xE9D9;   Logs &amp; exit codes" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
+                    <RadioButton x:Name="NavPackage" Style="{StaticResource NavButton}" Content="&#xE7B8;   New package" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
+                    <RadioButton x:Name="NavSettings" Style="{StaticResource NavButton}" Content="&#xE713;   Settings" FontFamily="Segoe MDL2 Assets, Segoe UI"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- ============================== PAGES ============================== -->
+        <Grid Grid.Column="1" Grid.Row="0" Margin="28,24,28,8">
+
+            <!-- HOME -->
+            <ScrollViewer x:Name="PageHome" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock x:Name="TxtWelcome" Style="{StaticResource H1}" Text="Welcome"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="Everything a packager needs in one place: identify an installer, find the latest version and the silent switches, get help from the AI assistant, reuse proven scripts, read logs and build the PSADT package."/>
+                    <UniformGrid Columns="3">
+                        <Button x:Name="TileAnalyze" Style="{StaticResource Secondary}" Margin="0,0,12,12" Padding="16" HorizontalContentAlignment="Left">
+                            <StackPanel><TextBlock Text="Analyze an installer" FontWeight="SemiBold" FontSize="15"/><TextBlock Text="Drop an MSI/EXE: technology, ProductCode, silent switches, PSADT code." TextWrapping="Wrap" Foreground="#5B6573" Margin="0,6,0,0"/></StackPanel>
+                        </Button>
+                        <Button x:Name="TileCatalog" Style="{StaticResource Secondary}" Margin="0,0,12,12" Padding="16" HorizontalContentAlignment="Left">
+                            <StackPanel><TextBlock Text="Find an app" FontWeight="SemiBold" FontSize="15"/><TextBlock Text="Description, latest version, official download, switches - from the WinGet catalogue." TextWrapping="Wrap" Foreground="#5B6573" Margin="0,6,0,0"/></StackPanel>
+                        </Button>
+                        <Button x:Name="TileAi" Style="{StaticResource Secondary}" Margin="0,0,12,12" Padding="16" HorizontalContentAlignment="Left">
+                            <StackPanel><TextBlock Text="Ask the AI assistant" FontWeight="SemiBold" FontSize="15"/><TextBlock Text="Silent install, detection, pitfalls and PSADT v4 code for a given app." TextWrapping="Wrap" Foreground="#5B6573" Margin="0,6,0,0"/></StackPanel>
+                        </Button>
+                        <Button x:Name="TileScripts" Style="{StaticResource Secondary}" Margin="0,0,12,12" Padding="16" HorizontalContentAlignment="Left">
+                            <StackPanel><TextBlock Text="Script library" FontWeight="SemiBold" FontSize="15"/><TextBlock Text="Shortcuts, permissions, HKCU for all users, Active Setup, prerequisites..." TextWrapping="Wrap" Foreground="#5B6573" Margin="0,6,0,0"/></StackPanel>
+                        </Button>
+                        <Button x:Name="TileLogs" Style="{StaticResource Secondary}" Margin="0,0,12,12" Padding="16" HorizontalContentAlignment="Left">
+                            <StackPanel><TextBlock Text="Logs &amp; exit codes" FontWeight="SemiBold" FontSize="15"/><TextBlock Text="CMTrace-style viewer, errors highlighted, exit code explanations, deployment results." TextWrapping="Wrap" Foreground="#5B6573" Margin="0,6,0,0"/></StackPanel>
+                        </Button>
+                        <Button x:Name="TilePackage" Style="{StaticResource Secondary}" Margin="0,0,12,12" Padding="16" HorizontalContentAlignment="Left">
+                            <StackPanel><TextBlock Text="New PSADT package" FontWeight="SemiBold" FontSize="15"/><TextBlock Text="Open the package wizard: branded template, Intune detection script, .intunewin." TextWrapping="Wrap" Foreground="#5B6573" Margin="0,6,0,0"/></StackPanel>
+                        </Button>
+                    </UniformGrid>
+                    <Border Style="{StaticResource Card}" Margin="0,8,12,0">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="Environment"/>
+                            <TextBlock x:Name="TxtEnv" TextWrapping="Wrap" Foreground="#374151" LineHeight="20"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ANALYZE -->
+            <ScrollViewer x:Name="PageAnalyze" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H1}" Text="Analyze an installer"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="Drop a setup file here. Packager Studio identifies the technology and suggests the silent switches and the PSADT v4 code. Nothing is sent over the network."/>
+                    <Border x:Name="DropZone" AllowDrop="True" Background="White" BorderBrush="#AEB8C5" BorderThickness="2" CornerRadius="10" Padding="22" Margin="0,0,0,14">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="&#xE896;" FontFamily="Segoe MDL2 Assets" FontSize="30" HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
+                            <TextBlock Text="Drop an .msi / .exe / .msix here" FontSize="15" HorizontalAlignment="Center" Margin="0,8,0,8"/>
+                            <Button x:Name="BtnBrowseInstaller" Style="{StaticResource Primary}" Content="Browse..." HorizontalAlignment="Center" Margin="0"/>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="CardAnalysis" Style="{StaticResource Card}" Visibility="Collapsed">
+                        <StackPanel>
+                            <TextBlock x:Name="TxtAnTitle" Style="{StaticResource H2}"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="160"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                                <TextBlock Grid.Row="0" Style="{StaticResource Label}" Text="Technology"/><TextBox Grid.Row="0" Grid.Column="1" x:Name="AnType" Style="{StaticResource Value}" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Row="1" Style="{StaticResource Label}" Text="Product"/><TextBox Grid.Row="1" Grid.Column="1" x:Name="AnProduct" Style="{StaticResource Value}"/>
+                                <TextBlock Grid.Row="2" Style="{StaticResource Label}" Text="ProductCode"/><TextBox Grid.Row="2" Grid.Column="1" x:Name="AnProductCode" Style="{StaticResource Value}"/>
+                                <TextBlock Grid.Row="3" Style="{StaticResource Label}" Text="Silent install"/><TextBox Grid.Row="3" Grid.Column="1" x:Name="AnSwitches" Style="{StaticResource Value}" FontFamily="Consolas"/>
+                                <TextBlock Grid.Row="4" Style="{StaticResource Label}" Text="Uninstall"/><TextBox Grid.Row="4" Grid.Column="1" x:Name="AnUninstall" Style="{StaticResource Value}" FontFamily="Consolas"/>
+                                <TextBlock Grid.Row="5" Style="{StaticResource Label}" Text="Tips"/><TextBox Grid.Row="5" Grid.Column="1" x:Name="AnNotes" Style="{StaticResource Value}"/>
+                                <TextBlock Grid.Row="6" Style="{StaticResource Label}" Text="Evidence"/><TextBox Grid.Row="6" Grid.Column="1" x:Name="AnEvidence" Style="{StaticResource Value}" Foreground="#6B7280"/>
+                            </Grid>
+                            <TextBlock Style="{StaticResource H2}" Text="PSADT v4 code" Margin="0,14,0,8"/>
+                            <TextBox x:Name="AnCode" Style="{StaticResource Code}" Height="90"/>
+                            <WrapPanel Margin="0,12,0,0">
+                                <Button x:Name="BtnAnCopy" Style="{StaticResource Primary}" Content="Copy code"/>
+                                <Button x:Name="BtnAnWinget" Style="{StaticResource Secondary}" Content="Look it up in the catalogue"/>
+                                <Button x:Name="BtnAnAi" Style="{StaticResource Secondary}" Content="Ask the AI about it"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- CATALOGUE -->
+            <Grid x:Name="PageCatalog" Visibility="Collapsed">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H1}" Text="App catalogue"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="Search the public WinGet catalogue (Microsoft): description, latest version, official installer and its silent switches. Always validate on a test device."/>
+                </StackPanel>
+                <DockPanel Grid.Row="1" Margin="0,0,0,12">
+                    <Button x:Name="BtnSearch" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Search" Margin="8,0,0,0"/>
+                    <ComboBox x:Name="CmbArch" DockPanel.Dock="Right" Width="90" Margin="8,0,0,0" VerticalContentAlignment="Center"/>
+                    <TextBox x:Name="TxtSearch" Style="{StaticResource Input}" FontSize="14"/>
+                </DockPanel>
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="330"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <ListView x:Name="LstResults" Margin="0,0,14,0" BorderBrush="#E3E7ED">
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="Name" Width="150" DisplayMemberBinding="{Binding Name}"/>
+                                <GridViewColumn Header="Id" Width="110" DisplayMemberBinding="{Binding Id}"/>
+                                <GridViewColumn Header="Version" Width="60" DisplayMemberBinding="{Binding Version}"/>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+                    <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="PanelApp" Visibility="Collapsed">
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <TextBlock x:Name="AppTitle" FontSize="20" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="AppMeta" Foreground="#6B7280" Margin="0,2,0,8"/>
+                                    <TextBlock x:Name="AppDesc" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                    <WrapPanel>
+                                        <Button x:Name="BtnAppHome" Style="{StaticResource Secondary}" Content="Vendor page"/>
+                                        <Button x:Name="BtnAppNotes" Style="{StaticResource Secondary}" Content="Release notes"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource H2}" Text="Recommended packaging"/>
+                                    <TextBlock x:Name="AdvSummary" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                    <TextBox x:Name="AdvCode" Style="{StaticResource Code}" Height="120"/>
+                                    <TextBlock x:Name="AdvWarnings" TextWrapping="Wrap" Foreground="#B45309" Margin="0,8,0,0"/>
+                                    <WrapPanel Margin="0,12,0,0">
+                                        <Button x:Name="BtnAdvCopy" Style="{StaticResource Primary}" Content="Copy code"/>
+                                        <Button x:Name="BtnDownload" Style="{StaticResource Secondary}" Content="Download installer (SHA256 checked)"/>
+                                        <Button x:Name="BtnAppAi" Style="{StaticResource Secondary}" Content="Ask the AI about it"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource H2}" Text="All installers in the catalogue"/>
+                                    <DataGrid x:Name="GridInstallers" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="260">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Arch" Binding="{Binding Architecture}"/>
+                                            <DataGridTextColumn Header="Type" Binding="{Binding Type}"/>
+                                            <DataGridTextColumn Header="Scope" Binding="{Binding Scope}"/>
+                                            <DataGridTextColumn Header="Silent" Binding="{Binding Silent}"/>
+                                            <DataGridTextColumn Header="ProductCode" Binding="{Binding ProductCode}" Width="*"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+
+            <!-- AI ASSISTANT -->
+            <Grid x:Name="PageAi" Visibility="Collapsed">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H1}" Text="AI assistant"/>
+                    <TextBlock x:Name="TxtAiStatus" Style="{StaticResource Sub}"/>
+                </StackPanel>
+                <Border Grid.Row="1" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBox x:Name="TxtAiQuestion" Style="{StaticResource Input}" Height="70" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
+                        <WrapPanel Margin="0,10,0,0">
+                            <CheckBox x:Name="ChkAiInstaller" Content="Include the analyzed installer" Margin="0,0,16,0" IsChecked="True"/>
+                            <CheckBox x:Name="ChkAiApp" Content="Include the catalogue app" IsChecked="True"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,10,0,0">
+                            <Button x:Name="BtnAsk" Style="{StaticResource Primary}" Content="Ask"/>
+                            <Button x:Name="BtnQ1" Style="{StaticResource Secondary}" Content="Silent install + uninstall?"/>
+                            <Button x:Name="BtnQ2" Style="{StaticResource Secondary}" Content="Best detection method?"/>
+                            <Button x:Name="BtnQ3" Style="{StaticResource Secondary}" Content="Known pitfalls in SYSTEM context?"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+                <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0">
+                    <DockPanel>
+                        <Button x:Name="BtnAiCopy" DockPanel.Dock="Bottom" Style="{StaticResource Secondary}" Content="Copy answer" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+                        <TextBox x:Name="TxtAiAnswer" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" FontFamily="Segoe UI" FontSize="13.5"/>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- SCRIPTS -->
+            <Grid x:Name="PageScripts" Visibility="Collapsed">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H1}" Text="Script library"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="Proven PSADT v4 snippets following the team's rules. Copy, then replace the &lt;placeholders&gt;. Add your own .ps1 files to the Scripts folder (header: # Title / # Category / # Phase / # Description)."/>
+                </StackPanel>
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="330"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <DockPanel Margin="0,0,14,0">
+                        <TextBox x:Name="TxtScriptFilter" DockPanel.Dock="Top" Style="{StaticResource Input}" Margin="0,0,0,8"/>
+                        <ListBox x:Name="LstScripts" BorderBrush="#E3E7ED"/>
+                    </DockPanel>
+                    <DockPanel Grid.Column="1">
+                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                            <TextBlock x:Name="ScriptTitle" FontSize="17" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="ScriptMeta" Foreground="#6B7280" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <WrapPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                            <Button x:Name="BtnScriptCopy" Style="{StaticResource Primary}" Content="Copy"/>
+                            <Button x:Name="BtnScriptFolder" Style="{StaticResource Secondary}" Content="Open Scripts folder"/>
+                        </WrapPanel>
+                        <TextBox x:Name="ScriptCode" Style="{StaticResource Code}"/>
+                    </DockPanel>
+                </Grid>
+            </Grid>
+
+            <!-- LOGS -->
+            <Grid x:Name="PageLogs" Visibility="Collapsed">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H1}" Text="Logs &amp; exit codes"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="Open a PSADT, Intune (IME) or MSI log. Errors are highlighted. Explain any exit code, and see the deployment results recorded on this PC."/>
+                </StackPanel>
+                <Border Grid.Row="1" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <WrapPanel>
+                            <Button x:Name="BtnLogOpen" Style="{StaticResource Primary}" Content="Open log..."/>
+                            <Button x:Name="BtnLogPsadt" Style="{StaticResource Secondary}" Content="PSADT logs folder"/>
+                            <Button x:Name="BtnLogIme" Style="{StaticResource Secondary}" Content="Intune (IME) logs folder"/>
+                            <Button x:Name="BtnMarkers" Style="{StaticResource Secondary}" Content="Deployment results on this PC"/>
+                        </WrapPanel>
+                        <DockPanel Margin="0,12,0,0">
+                            <CheckBox x:Name="ChkErrorsOnly" DockPanel.Dock="Right" Content="Errors and warnings only" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                            <TextBox x:Name="TxtLogFilter" Style="{StaticResource Input}"/>
+                        </DockPanel>
+                        <DockPanel Margin="0,12,0,0">
+                            <TextBlock DockPanel.Dock="Left" Text="Exit code" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBox x:Name="TxtExitCode" DockPanel.Dock="Left" Style="{StaticResource Input}" Width="110"/>
+                            <Button x:Name="BtnExplain" DockPanel.Dock="Left" Style="{StaticResource Secondary}" Content="Explain" Margin="8,0,12,0"/>
+                            <TextBlock x:Name="TxtExitMeaning" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+                <DataGrid x:Name="GridLog" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderBrush="#E3E7ED" FontFamily="Consolas" FontSize="12">
+                    <DataGrid.RowStyle>
+                        <Style TargetType="DataGridRow">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Severity}" Value="Error"><Setter Property="Background" Value="#FDE2E1"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Severity}" Value="Error?"><Setter Property="Background" Value="#FFF1E6"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Severity}" Value="Warning"><Setter Property="Background" Value="#FEF7D6"/></DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGrid.RowStyle>
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="#" Binding="{Binding Line}"/>
+                        <DataGridTextColumn Header="Time" Binding="{Binding Time}"/>
+                        <DataGridTextColumn Header="Component" Binding="{Binding Component}"/>
+                        <DataGridTextColumn Header="Severity" Binding="{Binding Severity}"/>
+                        <DataGridTextColumn Header="Message" Binding="{Binding Message}" Width="*"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </Grid>
+
+            <!-- NEW PACKAGE -->
+            <ScrollViewer x:Name="PagePackage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H1}" Text="New PSADT package"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="The package wizard builds a branded PSADT 4.1.8 package: Vendor_App_Version_Arch_Lang_R1 folder, install/uninstall code, Intune detection script, Intune-Info.txt and the .intunewin."/>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock x:Name="TxtTemplatePath" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                            <WrapPanel>
+                                <Button x:Name="BtnOpenWizard" Style="{StaticResource Primary}" Content="Open the package wizard"/>
+                                <Button x:Name="BtnOpenPackages" Style="{StaticResource Secondary}" Content="Open Packages folder"/>
+                                <Button x:Name="BtnOpenTemplate" Style="{StaticResource Secondary}" Content="Open template folder"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- SETTINGS -->
+            <ScrollViewer x:Name="PageSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="760" HorizontalAlignment="Left">
+                    <TextBlock Style="{StaticResource H1}" Text="Settings"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="Saved for your Windows account only. The API key is encrypted with Windows DPAPI (only you, on this PC, can read it)."/>
+                    <Border Style="{StaticResource Card}">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                            <TextBlock Style="{StaticResource H2}" Grid.ColumnSpan="2" Text="AI assistant"/>
+                            <TextBlock Grid.Row="1" Style="{StaticResource Label}" Text="Provider" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="1" Grid.Column="1" x:Name="CmbAiProvider" Margin="0,4"/>
+                            <TextBlock Grid.Row="2" Style="{StaticResource Label}" Text="Endpoint URL" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" x:Name="TxtAiEndpoint" Style="{StaticResource Input}" Margin="0,4"/>
+                            <TextBlock Grid.Row="3" Style="{StaticResource Label}" Text="Model / deployment" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="3" Grid.Column="1" x:Name="TxtAiModel" Style="{StaticResource Input}" Margin="0,4"/>
+                            <TextBlock Grid.Row="4" Style="{StaticResource Label}" Text="API key" VerticalAlignment="Center"/>
+                            <PasswordBox Grid.Row="4" Grid.Column="1" x:Name="PwdAiKey" Margin="0,4" Padding="6,5"/>
+                            <TextBlock Grid.Row="5" Grid.Column="1" TextWrapping="Wrap" Foreground="#6B7280" Margin="0,6,0,0"
+                                       Text="Use the AI service approved by your company (e.g. your company's Azure OpenAI). Only the question and the app metadata (name, version, technology) are sent - never files, logs or internal names. Leave the key empty to keep the saved one."/>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                            <TextBlock Style="{StaticResource H2}" Grid.ColumnSpan="2" Text="Packaging"/>
+                            <TextBlock Grid.Row="1" Style="{StaticResource Label}" Text="Template folder" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" x:Name="TxtSetTemplate" Style="{StaticResource Input}" Margin="0,4"/>
+                            <TextBlock Grid.Row="2" Style="{StaticResource Label}" Text="Default architecture" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="2" Grid.Column="1" x:Name="CmbSetArch" Margin="0,4" Width="120" HorizontalAlignment="Left"/>
+                        </Grid>
+                    </Border>
+                    <WrapPanel>
+                        <Button x:Name="BtnSaveSettings" Style="{StaticResource Primary}" Content="Save"/>
+                        <Button x:Name="BtnTestAi" Style="{StaticResource Secondary}" Content="Test the AI connection"/>
+                    </WrapPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- ============================== STATUS BAR ============================== -->
+        <Border Grid.Column="1" Grid.Row="1" Background="#E9EDF2" BorderBrush="#D9DFE7" BorderThickness="0,1,0,0">
+            <DockPanel Margin="28,0">
+                <ProgressBar x:Name="Busy" DockPanel.Dock="Right" Width="140" Height="6" IsIndeterminate="True" Visibility="Collapsed" VerticalAlignment="Center"/>
+                <TextBlock x:Name="TxtStatus" VerticalAlignment="Center" Foreground="#4B5563" Text="Ready."/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>
