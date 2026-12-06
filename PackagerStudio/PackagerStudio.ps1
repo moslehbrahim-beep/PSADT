@@ -337,6 +337,14 @@ Update-AiStatus
 function Start-Ask([string]$Question)
 {
     if (-not $Question.Trim()) { return }
+    if (-not $Settings.AiProvider -or $Settings.AiProvider -eq 'None')
+    {
+        $ui.TxtAiAnswer.Text = "The AI assistant is off, so nothing was sent.`r`n`r`n" +
+        "To turn it on: Settings > AI assistant > choose the provider approved by your company (for example your company's Azure OpenAI), enter its endpoint, model and API key, then Save.`r`n`r`n" +
+        "Without AI you can already get most answers from the App catalogue (latest version, official installer, silent switches, ProductCode) and from Analyze installer."
+        Set-Status 'AI assistant is off - see Settings.'
+        return
+    }
     $ui.TxtAiAnswer.Text = 'Thinking...'
     Start-Work -Status 'Asking the AI assistant...' -Params @{
         Question = $Question
