@@ -295,6 +295,7 @@ $ui.LstResults.Add_SelectionChanged({
             $ui.GridInstallers.ItemsSource = @($m.Installers)
             Show-Advice
             Set-Status "Latest version in the catalogue: $($m.Version)."
+            Start-Research -Name $m.Name -Manifest $m
         }
     })
 $ui.BtnAppHome.Add_Click({ if ($script:LastManifest) { Open-Url $script:LastManifest.Homepage } })
@@ -322,6 +323,69 @@ $ui.BtnDownload.Add_Click({
             if ($d.Ok) { Set-Status "Downloaded and verified (SHA256 matches the catalogue): $($d.Path)" }
             else { Show-Error "Downloaded, but the SHA256 does NOT match the catalogue. Do not use this file.`n$($d.Path)" }
             Start-Process explorer.exe -ArgumentList "/select,`"$($d.Path)`""
+        }
+    })
+#endregion
+
+#region ------------------------------------------------------------ App research (free sources)
+function Start-Research([string]$Name, $Manifest)
+{
+    if (-not $Name) { return }
+    $ui.ResSummary.Text = "Searching every free source for '$Name'..."
+    $ui.GridResearch.ItemsSource = $null
+    $ui.BtnInstallEvergreen.Visibility = 'Collapsed'
+    Start-Work -Status "Researching $Name (WinGet, vendor site, Chocolatey, GitHub)..." -Params @{ Name = $Name; Manifest = $Manifest; Arch = [string]$ui.CmbArch.SelectedItem } -Work {
+        param($Name, $Manifest, $Arch) Invoke-PKSAppResearch -Name $Name -Manifest $Manifest -Architecture $Arch
+    } -OnDone {
+        param($r, $err)
+        if ($err) { $ui.ResSummary.Text = "Research failed: $err"; return }
+        $x = @($r)[0]
+        $ui.GridResearch.ItemsSource = @($x.Results)
+        $ui.ResSummary.Text = if ($x.Latest)
+        {
+            "Newest version found: $($x.Latest)  ($($x.LatestSources -join ', '))" +
+            $(if ($x.WingetBehind) { "`nThe WinGet catalogue is behind - package the newer version from the vendor download (check its hash/signature)." } else { '' })
+        }
+        else { 'No version found in the free sources. Check the vendor website.' }
+        if (-not $script:LastManifest)
+        {
+            $ui.AppTitle.Text = $x.Name
+            $ui.AppMeta.Text = "Not taken from WinGet - results from the other free sources$(if ($x.Homepage) { "  |  $($x.Homepage)" })"
+        }
+        if ($x.Description -and $x.Description.Length -gt $ui.AppDesc.Text.Length) { $ui.AppDesc.Text = $x.Description }
+        $evergreenMissing = @($x.Results | Where-Object { $_.Source -like '*Evergreen*' -and $_.Details -like '*not installed*' }).Count -gt 0
+        $ui.BtnInstallEvergreen.Visibility = if ($evergreenMissing) { 'Visible' } else { 'Collapsed' }
+        Set-Status $(if ($x.Latest) { "Newest version found: $($x.Latest)." } else { 'Research finished - no version found.' })
+    }
+}
+
+$ui.BtnResearch.Add_Click({
+        $q = $ui.TxtSearch.Text.Trim()
+        if (-not $q) { $ui.TxtSearch.Focus(); return }
+        $script:LastManifest = $null; $script:LastAdvice = $null
+        $ui.PanelApp.Visibility = 'Visible'
+        $ui.AppTitle.Text = $q; $ui.AppMeta.Text = ''; $ui.AppDesc.Text = ''
+        $ui.GridInstallers.ItemsSource = $null
+        $ui.AdvSummary.Text = 'Select an app in the WinGet results for packaging advice.'; $ui.AdvCode.Text = ''; $ui.AdvWarnings.Text = ''
+        Start-Research -Name $q -Manifest $null
+    })
+$ui.BtnResOpen.Add_Click({
+        $row = $ui.GridResearch.SelectedItem
+        if ($row -and $row.Link) { Open-Url $row.Link } else { Set-Status 'Select a source that has a link.' }
+    })
+$ui.BtnInstallEvergreen.Add_Click({
+        Start-Work -Status 'Installing Evergreen (free, PowerShell Gallery, current user)...' -Work {
+            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue)) { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null }
+            Install-Module -Name Evergreen -Scope CurrentUser -Force -AllowClobber
+            (Get-Module -ListAvailable -Name Evergreen | Sort-Object Version -Descending | Select-Object -First 1).Version.ToString()
+        } -OnDone {
+            param($r, $err)
+            if ($err) { Show-Error "Evergreen could not be installed: $err`n`nYour network may block the PowerShell Gallery - ask your IT team, or skip it: the other sources still work."; return }
+            Set-Status "Evergreen $(@($r)[-1]) installed."
+            $ui.BtnInstallEvergreen.Visibility = 'Collapsed'
+            $name = if ($script:LastManifest) { $script:LastManifest.Name } else { $ui.TxtSearch.Text.Trim() }
+            Start-Research -Name $name -Manifest $script:LastManifest
         }
     })
 #endregion

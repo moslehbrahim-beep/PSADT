@@ -532,6 +532,32 @@ function Get-PKSWingetLatestVersion
     return (Select-PKSLatestVersion -Versions $versions)
 }
 
+function ConvertTo-PKSVersionKey
+{
+    # "24.09" -> "000000000024.000000000009.000000000000.000000000000" (missing parts = 0, so 24.09 == 24.9.0)
+    param([System.String]$Version)
+    $nums = @([regex]::Matches([System.String]$Version, '\d+') | Select-Object -First 4 | ForEach-Object { [System.Int64]$_.Value })
+    if ($nums.Count -eq 0) { return $null }
+    while ($nums.Count -lt 4) { $nums += 0 }
+    return (($nums | ForEach-Object { $_.ToString('D12') }) -join '.')
+}
+
+function Compare-PKSVersion
+{
+    <#
+    .SYNOPSIS
+        Compares two version strings numerically: -1 (A older), 0 (same), 1 (A newer). Text that holds no number sorts lowest.
+    #>
+    [CmdletBinding()]
+    param([System.String]$A, [System.String]$B)
+    $ka = ConvertTo-PKSVersionKey $A; $kb = ConvertTo-PKSVersionKey $B
+    if ($ka -eq $kb) { return 0 }
+    if ($null -eq $ka) { return -1 }
+    if ($null -eq $kb) { return 1 }
+    if ([System.String]::CompareOrdinal($ka, $kb) -gt 0) { return 1 }
+    return -1
+}
+
 function Select-PKSLatestVersion
 {
     <#
@@ -543,8 +569,8 @@ function Select-PKSLatestVersion
 
     $parsed = foreach ($v in $Versions)
     {
-        $nums = [regex]::Matches($v, '\d+') | ForEach-Object { [System.Int64]$_.Value }
-        if (@($nums).Count -gt 0) { [pscustomobject]@{ Text = $v; Key = (@($nums) | ForEach-Object { $_.ToString('D12') }) -join '.' } }
+        $k = ConvertTo-PKSVersionKey $v
+        if ($k) { [pscustomobject]@{ Text = $v; Key = $k } }
     }
     $best = @($parsed) | Sort-Object Key -Descending | Select-Object -First 1
     if ($best) { return $best.Text }
@@ -723,6 +749,244 @@ function Get-PKSPackagingAdvice
         Detection      = if ($best.ProductCode -match '^\{') { "MSI Product Code $($best.ProductCode)" } else { "Programs list name like '$(if ($best.DisplayName) { $best.DisplayName } else { $Manifest.Name })*' version >= $($Manifest.Version)" }
         Notes          = $prof.Notes
         Warnings       = $warnings.ToArray()
+    }
+}
+#endregion
+
+#region ------------------------------------------------------------ App research (free sources, no AI)
+function ConvertFrom-PKSChocolateyFeed
+{
+    <#
+    .SYNOPSIS
+        Parses a Chocolatey community (NuGet v2 / OData Atom) feed. Reads elements by local name, so namespace prefixes do not matter.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][System.String]$Xml)
+
+    if (-not $Xml.Trim()) { return @() }
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.LoadXml($Xml)
+    foreach ($entry in $doc.SelectNodes("//*[local-name()='entry']"))
+    {
+        $props = $entry.SelectSingleNode("*[local-name()='properties']")
+        $get = {
+            param($name)
+            $n = if ($props) { $props.SelectSingleNode("*[local-name()='$name']") } else { $null }
+            if ($n -and $n.InnerText) { return $n.InnerText.Trim() }
+            $n = $entry.SelectSingleNode("*[local-name()='$($name.ToLower())']")
+            if ($n) { return $n.InnerText.Trim() }
+            return $null
+        }
+        $id = & $get 'Id'
+        if (-not $id) { $id = & $get 'Title' }
+        [pscustomobject]@{
+            Id          = $id
+            Title       = $(if (& $get 'Title') { & $get 'Title' } else { $id })
+            Version     = & $get 'Version'
+            Summary     = & $get 'Summary'
+            Description = & $get 'Description'
+            ProjectUrl  = & $get 'ProjectUrl'
+            Published   = & $get 'Published'
+            Tags        = & $get 'Tags'
+        }
+    }
+}
+
+function Get-PKSChocolateyPackage
+{
+    <#
+    .SYNOPSIS
+        Searches the free Chocolatey community repository (latest versions only).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Query, [int]$Top = 5)
+
+    $term = [System.Uri]::EscapeDataString($Query.Replace("'", "''"))
+    $uri = "https://community.chocolatey.org/api/v2/Search()?`$filter=IsLatestVersion&searchTerm='$term'&targetFramework=''&includePrerelease=false&`$top=$Top"
+    return @(ConvertFrom-PKSChocolateyFeed -Xml (Invoke-PKSWebText $uri))
+}
+
+function Get-PKSGitHubRepoFromUrl
+{
+    <#
+    .SYNOPSIS
+        Finds "owner/repo" in the first GitHub URL of a list (homepage, release notes, download links).
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyCollection()][AllowNull()][System.String[]]$Url)
+
+    foreach ($u in @($Url))
+    {
+        if ($u -match 'github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)')
+        {
+            $repo = $Matches[2] -replace '\.git$', ''
+            if ($Matches[1] -notin 'orgs', 'sponsors', 'apps', 'features', 'topics') { return "$($Matches[1])/$repo" }
+        }
+    }
+    return $null
+}
+
+function ConvertFrom-PKSGitHubRelease
+{
+    <#
+    .SYNOPSIS
+        Turns a GitHub "latest release" JSON object into a version record (tag "v1.2.3" -> "1.2.3").
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)]$Release)
+
+    $tag = [System.String]$Release.tag_name
+    $version = if ($tag -match '(\d+(\.\d+)+)') { $Matches[1] } else { $tag }
+    [pscustomobject]@{
+        Version   = $version
+        Tag       = $tag
+        Name      = $Release.name
+        Published = $Release.published_at
+        Url       = $Release.html_url
+        Assets    = @($Release.assets | ForEach-Object { $_.name })
+        Downloads = @($Release.assets | ForEach-Object { $_.browser_download_url })
+    }
+}
+
+function Get-PKSGitHubLatestRelease
+{
+    <#
+    .SYNOPSIS
+        Latest published (non-prerelease) release of a GitHub repository, through the free public API.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Repo)
+
+    $r = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'PackagerStudio'; Accept = 'application/vnd.github+json' } -UseBasicParsing
+    return (ConvertFrom-PKSGitHubRelease -Release $r)
+}
+
+function Get-PKSEvergreenLatest
+{
+    <#
+    .SYNOPSIS
+        Latest version straight from the vendor, through the free Evergreen module (if installed).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Query, [System.String]$Architecture = 'x64')
+
+    if (-not (Get-Command -Name Get-EvergreenApp -ErrorAction SilentlyContinue))
+    {
+        if (Get-Module -ListAvailable -Name Evergreen) { Import-Module Evergreen -ErrorAction Stop }
+        else { throw 'Evergreen is not installed (free module - use "Install Evergreen" in Packager Studio).' }
+    }
+    $compact = ($Query -replace '[^A-Za-z0-9]', '')
+    $app = @(Find-EvergreenApp -Name $compact -ErrorAction SilentlyContinue) + @(Find-EvergreenApp -Name $Query -ErrorAction SilentlyContinue) |
+        Where-Object { $_ } | Select-Object -First 1
+    if (-not $app) { throw "No Evergreen app matches '$Query'." }
+    $items = @(Get-EvergreenApp -Name $app.Name -ErrorAction Stop)
+    $pick = @($items | Where-Object { $_.PSObject.Properties['Architecture'] -and $_.Architecture -eq $Architecture }) + $items | Select-Object -First 1
+    [pscustomobject]@{
+        App     = $app.Name
+        Version = [System.String]$pick.Version
+        Url     = if ($pick.PSObject.Properties['URI']) { $pick.URI } else { $null }
+        Type    = if ($pick.PSObject.Properties['Type']) { $pick.Type } else { $null }
+        Link    = if ($app.PSObject.Properties['Link']) { $app.Link } else { $null }
+    }
+}
+
+function Invoke-PKSAppResearch
+{
+    <#
+    .SYNOPSIS
+        Looks an application up in every free source and reports the newest version found.
+
+    .DESCRIPTION
+        Sources: WinGet catalogue (manifest already read), Evergreen (vendor sites), Chocolatey community,
+        GitHub releases (when the app is hosted on GitHub). Each source is independent: one failing never
+        stops the others. -Providers lets tests replace the network calls.
+
+    .EXAMPLE
+        Invoke-PKSAppResearch -Name '7-Zip' -Manifest (Get-PKSWingetManifest -Id 7zip.7zip)
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][System.String]$Name,
+        $Manifest,
+        [System.String]$Architecture = 'x64',
+        [hashtable]$Providers
+    )
+
+    $p = @{
+        Evergreen  = { param($n, $arch) Get-PKSEvergreenLatest -Query $n -Architecture $arch }
+        Chocolatey = { param($n) Get-PKSChocolateyPackage -Query $n -Top 5 }
+        GitHub     = { param($repo) Get-PKSGitHubLatestRelease -Repo $repo }
+    }
+    if ($Providers) { foreach ($k in $Providers.Keys) { $p[$k] = $Providers[$k] } }
+
+    $rows = New-Object System.Collections.Generic.List[object]
+    $descriptions = New-Object System.Collections.Generic.List[string]
+    $homepage = $null
+
+    # WinGet (already read by the caller)
+    if ($Manifest)
+    {
+        $rows.Add([pscustomobject]@{ Source = 'WinGet (Microsoft)'; Version = [System.String]$Manifest.Version; Status = 'OK'; Details = $Manifest.ShortDescription; Link = $Manifest.Homepage })
+        if ($Manifest.Description) { $descriptions.Add($Manifest.Description) }
+        $homepage = $Manifest.Homepage
+    }
+    else
+    {
+        $rows.Add([pscustomobject]@{ Source = 'WinGet (Microsoft)'; Version = ''; Status = 'Not searched'; Details = 'Select an app in the WinGet results'; Link = $null })
+    }
+
+    # Evergreen (vendor sites)
+    try
+    {
+        $e = & $p.Evergreen $Name $Architecture
+        $rows.Add([pscustomobject]@{ Source = 'Vendor site (Evergreen)'; Version = [System.String]$e.Version; Status = 'OK'; Details = "Evergreen app '$($e.App)' $($e.Type)".Trim(); Link = $(if ($e.Url) { $e.Url } else { $e.Link }) })
+    }
+    catch { $rows.Add([pscustomobject]@{ Source = 'Vendor site (Evergreen)'; Version = ''; Status = 'Not found'; Details = $_.Exception.Message; Link = $null }) }
+
+    # Chocolatey community
+    try
+    {
+        $c = @(& $p.Chocolatey $Name)
+        $compact = ($Name -replace '[^A-Za-z0-9]', '').ToLower()
+        $best = @($c | Where-Object { ($_.Id -replace '[^A-Za-z0-9]', '').ToLower() -eq $compact -or ($_.Title -replace '[^A-Za-z0-9]', '').ToLower() -eq $compact }) + $c | Select-Object -First 1
+        if ($best)
+        {
+            $rows.Add([pscustomobject]@{ Source = 'Chocolatey community'; Version = [System.String]$best.Version; Status = 'OK'; Details = "$($best.Title) ($($best.Id)) - $($best.Summary)"; Link = "https://community.chocolatey.org/packages/$($best.Id)" })
+            foreach ($d in @($c | Where-Object { $_.Description } | ForEach-Object { $_.Description })) { $descriptions.Add($d) }
+            if (-not $homepage) { $homepage = $best.ProjectUrl }
+        }
+        else { $rows.Add([pscustomobject]@{ Source = 'Chocolatey community'; Version = ''; Status = 'Not found'; Details = "No package matches '$Name'"; Link = $null }) }
+    }
+    catch { $rows.Add([pscustomobject]@{ Source = 'Chocolatey community'; Version = ''; Status = 'Error'; Details = $_.Exception.Message; Link = $null }) }
+
+    # GitHub releases (only when a GitHub URL is known)
+    $urls = @()
+    if ($Manifest) { $urls += @($Manifest.Homepage, $Manifest.ReleaseNotesUrl) + @($Manifest.Installers | ForEach-Object { $_.Url }) }
+    if ($homepage) { $urls += $homepage }
+    $repo = Get-PKSGitHubRepoFromUrl -Url ($urls | Where-Object { $_ })
+    if ($repo)
+    {
+        try
+        {
+            $g = & $p.GitHub $repo
+            $rows.Add([pscustomobject]@{ Source = 'GitHub releases'; Version = [System.String]$g.Version; Status = 'OK'; Details = "$repo - $($g.Name) ($($g.Published))"; Link = $g.Url })
+        }
+        catch { $rows.Add([pscustomobject]@{ Source = 'GitHub releases'; Version = ''; Status = 'Error'; Details = $_.Exception.Message; Link = $null }) }
+    }
+
+    $withVersion = @($rows | Where-Object { $_.Version })
+    $latest = Select-PKSLatestVersion -Versions @($withVersion | ForEach-Object { $_.Version })
+    $latestSources = @($withVersion | Where-Object { (Compare-PKSVersion $_.Version $latest) -eq 0 } | ForEach-Object { $_.Source })
+    $wingetBehind = $Manifest -and $latest -and ((Compare-PKSVersion $Manifest.Version $latest) -lt 0)
+
+    [pscustomobject]@{
+        Name          = $Name
+        Latest        = $latest
+        LatestSources = $latestSources
+        WingetBehind  = [bool]$wingetBehind
+        Description   = @($descriptions | Sort-Object Length -Descending | Select-Object -First 1)[0]
+        Homepage      = $homepage
+        Results       = $rows.ToArray()
     }
 }
 #endregion
@@ -968,4 +1232,4 @@ function Invoke-PKSAIAssist
 
 Export-ModuleMember -Function Get-PKSSwitchProfile, Get-PKSInstallerInfo, Get-PKSMsiProperty, New-PKSPsadtInstallLine, New-PKSPsadtUninstallLine,
 ConvertFrom-PKSYaml, Get-PKSWingetManifestUrl, Get-PKSWingetLatestVersion, Select-PKSLatestVersion, Get-PKSWingetManifest, Find-PKSWingetPackage, ConvertFrom-PKSWingetTable,
-Get-PKSPackagingAdvice, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist
+Get-PKSPackagingAdvice, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist

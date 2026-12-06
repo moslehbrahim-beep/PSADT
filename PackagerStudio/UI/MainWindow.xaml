@@ -233,6 +233,7 @@
                     <TextBlock Style="{StaticResource Sub}" Text="Search the public WinGet catalogue (Microsoft): description, latest version, official installer and its silent switches. Always validate on a test device."/>
                 </StackPanel>
                 <DockPanel Grid.Row="1" Margin="0,0,0,12">
+                    <Button x:Name="BtnResearch" DockPanel.Dock="Right" Style="{StaticResource Secondary}" Content="Research all sources" Margin="8,0,0,0" ToolTip="Latest version from WinGet, the vendor site (Evergreen), Chocolatey and GitHub - free, no AI"/>
                     <Button x:Name="BtnSearch" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Search" Margin="8,0,0,0"/>
                     <ComboBox x:Name="CmbArch" DockPanel.Dock="Right" Width="90" Margin="8,0,0,0" VerticalContentAlignment="Center"/>
                     <TextBox x:Name="TxtSearch" Style="{StaticResource Input}" FontSize="14"/>
@@ -258,6 +259,26 @@
                                     <WrapPanel>
                                         <Button x:Name="BtnAppHome" Style="{StaticResource Secondary}" Content="Vendor page"/>
                                         <Button x:Name="BtnAppNotes" Style="{StaticResource Secondary}" Content="Release notes"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <Button x:Name="BtnInstallEvergreen" DockPanel.Dock="Right" Style="{StaticResource Secondary}" Content="Install Evergreen (free)" Visibility="Collapsed" Margin="0" ToolTip="Free open-source module from the PowerShell Gallery, installed for your account only"/>
+                                        <TextBlock Style="{StaticResource H2}" Text="Latest version - all free sources"/>
+                                    </DockPanel>
+                                    <TextBlock x:Name="ResSummary" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                    <DataGrid x:Name="GridResearch" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="220" SelectionMode="Single">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Source" Binding="{Binding Source}"/>
+                                            <DataGridTextColumn Header="Version" Binding="{Binding Version}" FontWeight="SemiBold"/>
+                                            <DataGridTextColumn Header="Status" Binding="{Binding Status}"/>
+                                            <DataGridTextColumn Header="Details" Binding="{Binding Details}" Width="*"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                    <WrapPanel Margin="0,10,0,0">
+                                        <Button x:Name="BtnResOpen" Style="{StaticResource Secondary}" Content="Open the selected source"/>
                                     </WrapPanel>
                                 </StackPanel>
                             </Border>

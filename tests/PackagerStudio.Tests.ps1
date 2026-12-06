@@ -129,6 +129,60 @@ Folded: >-
         }
     }
 
+    Context 'App research (free sources)' {
+        BeforeAll {
+            $chocoXml = Get-Content -Raw (Join-Path $fixtures 'chocolatey-7zip.xml')
+            $m7 = Get-PKSWingetManifest -Id '7zip.7zip' `
+                -InstallerYaml (Get-Content -Raw (Join-Path $fixtures '7zip.7zip.installer.yaml')) `
+                -LocaleYaml (Get-Content -Raw (Join-Path $fixtures '7zip.7zip.locale.en-US.yaml'))
+        }
+        It 'compares versions numerically (<A> vs <B> = <Expected>)' -ForEach @(
+            @{ A = '24.09'; B = '24.9.0'; Expected = 0 }
+            @{ A = '24.10'; B = '24.9';   Expected = 1 }
+            @{ A = '1.9.9'; B = '1.10';   Expected = -1 }
+            @{ A = 'v2.0';  B = '2.0.0.0'; Expected = 0 }
+            @{ A = 'abc';   B = '1.0';    Expected = -1 }
+        ) {
+            Compare-PKSVersion $A $B | Should -Be $Expected
+        }
+        It 'reads the Chocolatey feed' {
+            $c = @(ConvertFrom-PKSChocolateyFeed -Xml $chocoXml)
+            $c | Should -HaveCount 2
+            $c[0].Id | Should -Be '7zip.install'
+            $c[0].Version | Should -Be '24.9.0'
+            $c[0].Description | Should -Match 'LZMA2'
+            $c[1].ProjectUrl | Should -Be 'https://www.7-zip.org/'
+        }
+        It 'finds GitHub repositories in URLs' {
+            Get-PKSGitHubRepoFromUrl -Url 'https://7-zip.org/', 'https://github.com/ip7z/7zip/releases/tag/24.09' | Should -Be 'ip7z/7zip'
+            Get-PKSGitHubRepoFromUrl -Url 'https://github.com/sponsors/someone' | Should -BeNullOrEmpty
+            Get-PKSGitHubRepoFromUrl -Url 'https://example.com' | Should -BeNullOrEmpty
+        }
+        It 'turns a GitHub release into a version' {
+            $g = ConvertFrom-PKSGitHubRelease -Release ([pscustomobject]@{ tag_name = 'v25.01'; name = '25.01'; published_at = '2026-03-01'; html_url = 'https://github.com/ip7z/7zip/releases/tag/25.01'; assets = @([pscustomobject]@{ name = '7z2501-x64.msi'; browser_download_url = 'https://x/7z2501-x64.msi' }) })
+            $g.Version | Should -Be '25.01'
+            $g.Assets | Should -Contain '7z2501-x64.msi'
+        }
+        It 'reports the newest version and flags WinGet as behind' {
+            $r = Invoke-PKSAppResearch -Name '7-Zip' -Manifest $m7 -Providers @{
+                Evergreen  = { param($n, $a) [pscustomobject]@{ App = '7zip'; Version = '25.01'; Url = 'https://www.7-zip.org/a/7z2501-x64.exe'; Type = 'exe'; Link = $null } }
+                Chocolatey = { param($n) ConvertFrom-PKSChocolateyFeed -Xml $chocoXml }
+                GitHub     = { param($repo) [pscustomobject]@{ Version = '25.01'; Name = '25.01'; Published = '2026-03-01'; Url = "https://github.com/$repo/releases" } }
+            }
+            $r.Latest | Should -Be '25.01'
+            $r.WingetBehind | Should -BeTrue
+            $r.LatestSources | Should -Contain 'GitHub releases'
+            ($r.Results | Where-Object Source -like 'Chocolatey*').Details | Should -Match '\(7zip\)'
+            $r.Description | Should -Match 'LZMA2'
+        }
+        It 'keeps going when sources fail' {
+            $r = Invoke-PKSAppResearch -Name 'Nothing' -Providers @{ Evergreen = { throw 'No Evergreen app' }; Chocolatey = { @() }; GitHub = { throw 'x' } }
+            $r.Latest | Should -BeNullOrEmpty
+            $r.Results | Should -HaveCount 3
+            ($r.Results | Where-Object Source -like 'Vendor*').Status | Should -Be 'Not found'
+        }
+    }
+
     Context 'Installer analysis' {
         It 'recognises <Expected>' -ForEach @(
             @{ Name = 'app.msi';       Kind = 'ole'; Ascii = '';                      Wide = '';                        Expected = 'MSI' }
