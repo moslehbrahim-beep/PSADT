@@ -19,13 +19,29 @@ param()
 # WPF needs a single-threaded apartment
 if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA')
 {
+    # Do NOT use Start-Process -WindowStyle Hidden here: Windows would apply it to the WPF window too.
     $exe = (Get-Process -Id $PID).Path
-    Start-Process -FilePath $exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$PSCommandPath`"" -WindowStyle Hidden
+    Start-Process -FilePath $exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$PSCommandPath`""
     return
 }
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
+
+# Any startup error is shown and logged (the console window is hidden, so it would otherwise be invisible).
+$StartupLog = Join-Path ([System.Environment]::GetFolderPath('LocalApplicationData')) 'PackagerStudio\startup.log'
+trap
+{
+    $msg = "Packager Studio could not start.`r`n`r`n$($_.Exception.Message)`r`n`r`nScript line $($_.InvocationInfo.ScriptLineNumber): $("$($_.InvocationInfo.Line)".Trim())`r`n`r`nLog: $StartupLog"
+    try
+    {
+        New-Item -ItemType Directory -Path (Split-Path $StartupLog -Parent) -Force | Out-Null
+        Add-Content -LiteralPath $StartupLog -Value "$(Get-Date -Format s)  PS $($PSVersionTable.PSVersion)  $($_.Exception.GetType().FullName)`r`n$msg`r`n$($_.ScriptStackTrace)`r`n"
+    }
+    catch { $null = $_ }
+    [void][System.Windows.Forms.MessageBox]::Show($msg, 'Packager Studio', 'OK', 'Error')
+    exit 1
+}
 
 #region ------------------------------------------------------------ Paths, settings, branding
 $AppRoot = $PSScriptRoot
@@ -467,5 +483,13 @@ $ui.BtnTestAi.Add_Click({ Show-Page Ai; $ui.TxtAiQuestion.Text = 'Reply with one
 #endregion
 
 $window.Dispatcher.Add_UnhandledException({ param($s, $e) $e.Handled = $true; Show-Error $e.Exception.Message })
+# Always open in front, never minimized or behind other windows.
+$window.Add_Loaded({
+        $window.WindowState = 'Normal'
+        $window.Activate() | Out-Null
+        $window.Topmost = $true
+        $window.Topmost = $false
+        $window.Focus() | Out-Null
+    })
 Show-Page Home
 [void]$window.ShowDialog()

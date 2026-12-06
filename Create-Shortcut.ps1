@@ -25,8 +25,9 @@ Get-ChildItem -LiteralPath $root -Recurse -Include '*.ps1', '*.psm1', '*.psd1', 
 
 $ps = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $tools = @(
-    @{ Name = 'Packager Studio'; Script = Join-Path $root 'PackagerStudio\PackagerStudio.ps1'; Description = 'Analyze installers, find apps and switches, AI assistant, scripts, logs' }
-    @{ Name = "$company Packaging Console"; Script = Join-Path $root 'New-ADTPackage-GUI.ps1'; Description = 'Build PSAppDeployToolkit packages' }
+    # Packager Studio shows its own error dialog, so its console can be hidden.
+    @{ Name = 'Packager Studio'; Script = Join-Path $root 'PackagerStudio\PackagerStudio.ps1'; WindowStyle = 'Hidden'; Description = 'Analyze installers, find apps and switches, AI assistant, scripts, logs' }
+    @{ Name = "$company Packaging Console"; Script = Join-Path $root 'New-ADTPackage-GUI.ps1'; WindowStyle = 'Minimized'; Description = 'Build PSAppDeployToolkit packages' }
 )
 
 # Remove shortcuts left by earlier versions ("<Company> Packager Studio").
@@ -45,7 +46,7 @@ foreach ($tool in $tools)
     {
         $lnk = $shell.CreateShortcut($lnkPath)
         $lnk.TargetPath = $ps
-        $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Minimized -File `"$($tool.Script)`""
+        $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle $($tool.WindowStyle) -File `"$($tool.Script)`""
         $lnk.WorkingDirectory = Split-Path -Path $tool.Script -Parent
         $lnk.IconLocation = "$ps,0"
         $lnk.Description = $tool.Description
