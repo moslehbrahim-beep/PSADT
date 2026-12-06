@@ -95,7 +95,7 @@ if (Test-Path -LiteralPath $logo)
     $ui.ImgLogo.Source = $bmp
     $window.Icon = $bmp
 }
-$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.3"
+$ui.TxtVersion.Text = "PSADT $PsadtVersion  |  Packager Studio 0.4"
 $window.Title = 'Packager Studio'
 #endregion
 
@@ -609,6 +609,15 @@ function Start-Reverse([string]$Path)
         $ui.GridReHints.ItemsSource = @($rep.SwitchHints)
         $ui.GridReExtract.ItemsSource = @($rep.Extraction)
         $ui.TxtReProbe.Text = ($rep.ProbeSwitches -join "`r`n")
+        $id = $rep.Identity
+        $ui.ReIdentity.Text = @(
+            "Description: $($id.FileDescription)   Original name: $($id.OriginalFilename)   Version: $($id.FileVersion)"
+            "Signed: $($id.SignatureStatus) $(if ($id.Signer) { "by $($id.Signer)" })   Admin rights: $(if ($id.ExecutionLevel) { $id.ExecutionLevel } else { 'not declared' })"
+            "SHA256: $($id.SHA256)"
+        ) -join "`n"
+        $ui.BtnReRecord.IsEnabled = [bool]$rep.Record
+        $ui.BtnReRecord.ToolTip = if ($rep.Record) { "Records $($rep.Record.AnswerFile) while you click through, then replays it silently" } else { 'Answer files exist for InstallShield, Inno Setup and InstallAnywhere setups' }
+        if ($i.Type -eq 'MSI') { $ui.TxtReMsi.Text = $i.FullName; Start-MsiInspect }
         $ui.ReExtractResult.Text = ''
         Set-Status "Inspected: $(@($rep.Payloads).Count) payload type(s), $(@($rep.SwitchHints).Count) switch hint(s)."
     }
@@ -636,6 +645,7 @@ $ui.BtnReExtract.Add_Click({
             $files = @(Get-ChildItem -LiteralPath $Dest -Recurse -File -ErrorAction SilentlyContinue)
             [pscustomobject]@{
                 Ok = ($LASTEXITCODE -le 1 -and $files.Count -gt 0); Dest = $Dest; Count = $files.Count; Output = $out
+                Msi = ($files | Where-Object Extension -EQ '.msi' | Sort-Object Length -Descending | Select-Object -First 1 | ForEach-Object FullName)
                 Interesting = @($files | Where-Object { $_.Extension -in '.msi', '.mst', '.msp', '.cab', '.iss', '.exe' } | Sort-Object Length -Descending | Select-Object -First 12 | ForEach-Object { "$($_.FullName.Substring($Dest.Length + 1))  ($([math]::Round($_.Length / 1MB, 1)) MB)" })
             }
         } -OnDone {
@@ -645,6 +655,7 @@ $ui.BtnReExtract.Add_Click({
             if (-not $x.Ok) { $ui.ReExtractResult.Text = '7-Zip could not open this file - try another method or the Sandbox capture.'; Set-Status '7-Zip: not an archive it understands.'; return }
             $ui.ReExtractResult.Text = "$($x.Count) file(s) extracted to $($x.Dest)`n" + $(if ($x.Interesting) { "Interesting:`n  " + ($x.Interesting -join "`n  ") } else { 'No MSI/EXE/CAB inside.' })
             Start-Process explorer.exe -ArgumentList "`"$($x.Dest)`""
+            if ($x.Msi) { $ui.TxtReMsi.Text = $x.Msi; Start-MsiInspect }
             Set-Status 'Extracted. If there is an MSI inside, analyze it (Analyze installer) and package it directly.'
         }
     })
@@ -662,7 +673,10 @@ $script:ReTimer.Add_Tick({
         $ui.GridReFindings.ItemsSource = @($res.Findings)
         $ui.ReCode.Text = $res.Code
         $ui.BtnReOpenPayload.IsEnabled = $true
-        $ui.ReStatus.Text = if ($res.Winner) { "Found it: '$($res.Winner.Switches)' installs silently." } elseif ($res.Installed) { "Captured: $($res.Installed.DisplayName) $($res.Installed.DisplayVersion) installed - see the command lines and captured files." } else { 'Nothing was installed - see the attempts below.' }
+        $msiFile = Get-ChildItem -LiteralPath $t.PayloadFolder -Filter *.msi -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
+        if ($msiFile) { $ui.TxtReMsi.Text = $msiFile.FullName; Start-MsiInspect }
+        $ui.ReStatus.Text = if ($t.Mode -eq 'Help') { "Help screens captured: $(@($cap.Help).Count) - read them below." } elseif ($t.Mode -eq 'Record' -and $res.AnswerFile) { "Answer file recorded: $($res.AnswerFile.Name) - the replay line is below." } elseif ($res.Winner) { "Found it: '$($res.Winner.Switches)' installs silently." } elseif ($res.Installed) { "Captured: $($res.Installed.DisplayName) $($res.Installed.DisplayVersion) installed - see the command lines and captured files." } else { 'Nothing was installed - see the attempts below.' }
+        if ($res.UninstallWinner) { $ui.ReStatus.Text += "  Silent uninstall verified: $($res.UninstallWinner.Command)" }
         Set-Status "Sandbox $($t.Mode.ToLower()) finished. You can close the sandbox window."
     })
 function Start-ReSandbox([string]$Mode)
@@ -674,14 +688,81 @@ function Start-ReSandbox([string]$Mode)
     $switches = @($ui.TxtReProbe.Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     if ($Mode -eq 'Probe' -and -not $switches) { Show-Error 'Type at least one switch to try (one per line).'; return }
     $timeout = 120; [void][int]::TryParse($ui.TxtReTimeout.Text, [ref]$timeout)
-    $script:ReSession = New-PKSCaptureSession -InstallerPath $path -Mode $Mode -Switches $switches -TimeoutSeconds ([System.Math]::Max($timeout, 20)) -NoNetwork:([bool]$ui.ChkReNoNet.IsChecked)
+    $extra = @{}
+    if ($Mode -eq 'Help') { $switches = @('/?', '/help', '-h', '--help', '-?', '/h') }
+    if ($Mode -eq 'Record')
+    {
+        if (-not $script:ReReport -or -not $script:ReReport.Record) { Show-Error 'Inspect the file first - answer files exist for InstallShield, Inno Setup and InstallAnywhere.'; return }
+        $extra = @{ Arguments = $script:ReReport.Record.Arguments; Replay = $script:ReReport.Record.Replay }
+    }
+    $script:ReSession = New-PKSCaptureSession -InstallerPath $path -Mode $Mode -Switches $switches -TimeoutSeconds ([System.Math]::Max($timeout, 20)) -NoNetwork:([bool]$ui.ChkReNoNet.IsChecked) -ProbeUninstall:([bool]$ui.ChkReUninstall.IsChecked) @extra
     $ui.GridReFindings.ItemsSource = $null; $ui.ReCode.Text = ''; $ui.BtnReOpenPayload.IsEnabled = $false
-    $ui.ReStatus.Text = if ($Mode -eq 'Capture') { 'Starting Windows Sandbox - when the setup opens there, click through it normally.' } else { "Starting Windows Sandbox - trying $($switches.Count) switch combination(s), up to $timeout s each." }
+    $ui.ReStatus.Text = if ($Mode -eq 'Capture') { 'Starting Windows Sandbox - when the setup opens there, click through it normally.' } elseif ($Mode -eq 'Record') { 'Starting Windows Sandbox - click through the setup choosing the options you want; your answers are recorded.' } elseif ($Mode -eq 'Help') { 'Starting Windows Sandbox - reading the help screens (/? /help -h --help).' } else { "Starting Windows Sandbox - trying $($switches.Count) switch combination(s), up to $timeout s each." }
     Start-Process -FilePath $script:ReSession.WsbPath
     $script:ReTimer.Start()
 }
 $ui.BtnReCapture.Add_Click({ Start-ReSandbox -Mode Capture })
 $ui.BtnReProbe.Add_Click({ Start-ReSandbox -Mode Probe })
+$ui.BtnReHelp.Add_Click({ Start-ReSandbox -Mode Help })
+$ui.BtnReRecord.Add_Click({ Start-ReSandbox -Mode Record })
+
+# MSI inspector & transform
+$script:MsiReport = $null
+function Start-MsiInspect
+{
+    $msi = $ui.TxtReMsi.Text.Trim('" ')
+    if (-not (Test-Path -LiteralPath $msi -PathType Leaf)) { Show-Error 'Pick an .msi file.'; return }
+    Start-Work -Status "Reading the MSI tables of $([System.IO.Path]::GetFileName($msi))..." -Params @{ Path = $msi } -Work { param($Path) Get-PKSMsiDetails -Path $Path } -OnDone {
+        param($r, $err)
+        if ($err) { Show-Error "Could not read the MSI: $err"; return }
+        $m = @($r)[0]
+        $script:MsiReport = $m
+        $ui.MsiSummary.Text = (@(
+                "$($m.ProductName) $($m.ProductVersion)  |  $($m.Manufacturer)  |  $($m.Platform)  |  ProductCode $($m.ProductCode)  |  UpgradeCode $($m.UpgradeCode)"
+                "$($m.FileCount) files, $($m.RegistryCount) registry values, $(@($m.Services).Count) service(s), $(@($m.Shortcuts).Count) shortcut(s), $(@($m.CustomActions).Count) custom action(s)$(if ($m.AddLocalHint) { "  |  Default features: $($m.AddLocalHint)" })"
+            ) + @($m.Warnings | ForEach-Object { "! $_" })) -join "`n"
+        $ui.GridMsiCa.ItemsSource = @($m.CustomActions)
+        $ui.GridMsiFeatures.ItemsSource = @($m.Features)
+        $ui.GridMsiProps.ItemsSource = @($m.PublicProperties)
+        $lines = @('# Edit the values, delete what you do not need. Applied with TRANSFORMS=<file>.mst')
+        if ($m.AllUsers -ne '1') { $lines += 'ALLUSERS=1' }
+        $lines += @($m.InterestingProperties | ForEach-Object { "$($_.Property)=$($_.Value)" })
+        $ui.TxtMstProps.Text = $lines -join "`r`n"
+        $ui.MstResult.Text = ''
+        Set-Status "MSI read: $(@($m.CustomActions | Where-Object Risk -EQ 'High').Count) high-risk custom action(s), $(@($m.Warnings).Count) warning(s)."
+    }
+}
+$ui.BtnReMsiBrowse.Add_Click({
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Filter = 'Windows Installer (*.msi)|*.msi'
+        if ($dlg.ShowDialog($window)) { $ui.TxtReMsi.Text = $dlg.FileName; Start-MsiInspect }
+    })
+$ui.BtnReMsiInspect.Add_Click({ Start-MsiInspect })
+$ui.BtnMstCreate.Add_Click({
+        $msi = $ui.TxtReMsi.Text.Trim('" ')
+        if (-not (Test-Path -LiteralPath $msi -PathType Leaf)) { Show-Error 'Pick and inspect an .msi file first.'; return }
+        try { $props = ConvertFrom-PKSPropertyLines -Text $ui.TxtMstProps.Text } catch { Show-Error $_.Exception.Message; return }
+        if ($props.Count -eq 0) { Show-Error 'Add at least one PROPERTY=Value line.'; return }
+        $dlg = New-Object Microsoft.Win32.SaveFileDialog
+        $dlg.Filter = 'Transform (*.mst)|*.mst'
+        $dlg.InitialDirectory = Split-Path $msi -Parent
+        $dlg.FileName = [System.IO.Path]::GetFileNameWithoutExtension($msi) + '.mst'
+        if (-not $dlg.ShowDialog($window)) { return }
+        try
+        {
+            $mst = New-PKSMsiTransform -MsiPath $msi -Properties $props -OutputPath $dlg.FileName
+            $ui.MstResult.Text = "Created: $mst`nPSADT: Start-ADTMsiProcess -Action Install -FilePath '$([System.IO.Path]::GetFileName($msi))' -Transforms '$([System.IO.Path]::GetFileName($mst))'`n(put both files in Files - the package wizard also lists .mst files)"
+            Set-Status "Transform created with $($props.Count) propert$(if ($props.Count -eq 1) { 'y' } else { 'ies' })."
+        }
+        catch { Show-Error "Could not create the transform: $($_.Exception.Message)" }
+    })
+$ui.BtnMsiCopyCode.Add_Click({
+        $msi = $ui.TxtReMsi.Text.Trim('" ')
+        if (-not $msi) { return }
+        try { $props = ConvertFrom-PKSPropertyLines -Text $ui.TxtMstProps.Text } catch { Show-Error $_.Exception.Message; return }
+        $argText = ($props.GetEnumerator() | ForEach-Object { if ($_.Value -match '\s') { "$($_.Key)=`"$($_.Value)`"" } else { "$($_.Key)=$($_.Value)" } }) -join ' '
+        Copy-Text ("Start-ADTMsiProcess -Action Install -FilePath '$([System.IO.Path]::GetFileName($msi))'" + $(if ($argText) { " -AdditionalArgumentList '$argText'" } else { '' })) 'PSADT line'
+    })
 $ui.BtnReCopyCode.Add_Click({ Copy-Text $ui.ReCode.Text 'PSADT code' })
 $ui.BtnReOpenPayload.Add_Click({ if ($script:ReSession) { Start-Process explorer.exe -ArgumentList "`"$($script:ReSession.PayloadFolder)`"" } })
 #endregion

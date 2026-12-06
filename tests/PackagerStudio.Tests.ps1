@@ -523,6 +523,87 @@ Describe 'Reverse engineering of stubborn installers' {
         [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Join-Path $s.Folder 'Runner') 'Capture-Installer.ps1'), [ref]$null, [ref]$errs)
         $errs | Should -HaveCount 0
     }
+    It 'reads the requested execution level from the manifest' {
+        $f = Join-Path $tmp 'peruser.exe'
+        $b = New-Object System.Collections.Generic.List[byte]
+        $b.AddRange([byte[]](0x4D, 0x5A, 0x90, 0x00)); $b.AddRange([byte[]](1..200))
+        $b.AddRange([System.Text.Encoding]::ASCII.GetBytes('<assembly xmlns="urn:schemas-microsoft-com:asm.v1"><trustInfo><security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security></trustInfo></assembly>'))
+        [System.IO.File]::WriteAllBytes($f, $b.ToArray())
+        $id = Get-PKSFileIdentity -Path $f
+        $id.ExecutionLevel | Should -Be 'asInvoker'
+        ($id.Notes -join ' ') | Should -Match 'per-user'
+        $id.SHA256 | Should -Match '^[0-9A-F]{64}$'
+    }
+    It 'explains MSI custom action types' {
+        (Get-PKSCustomActionRisk -Type 38).Risk | Should -Be 'High'
+        (Get-PKSCustomActionRisk -Type 3074).Kind | Should -Be 'EXE (stored in Binary)'
+        (Get-PKSCustomActionRisk -Type 3074).NoImpersonate | Should -BeTrue
+        (Get-PKSCustomActionRisk -Type 19).Risk | Should -Be 'High'
+        (Get-PKSCustomActionRisk -Type 51).Risk | Should -Be 'Low'
+    }
+    It 'builds the MSI report: UI-only actions, warnings, interesting properties, ADDLOCAL' {
+        $row = { param($h) [pscustomobject]$h }
+        $m = ConvertTo-PKSMsiReport -Properties @((& $row @{ Property = 'ProductName'; Value = 'App' }), (& $row @{ Property = 'ALLUSERS'; Value = '' }), (& $row @{ Property = 'AUTOUPDATE'; Value = '1' }), (& $row @{ Property = 'ProductCode'; Value = '{X}' })) `
+            -Features @((& $row @{ Feature = 'Main'; Title = 'Main'; Level = '1' }), (& $row @{ Feature = 'Extra'; Title = 'Extra'; Level = '4' })) `
+            -CustomActions @((& $row @{ Action = 'CheckLic'; Type = '38'; Source = ''; Target = 'x' }), (& $row @{ Action = 'SetSrv'; Type = '51'; Source = 'SERVERNAME'; Target = '[EDIT1]' })) `
+            -ExecuteSequence @((& $row @{ Action = 'CheckLic'; Condition = 'NOT Installed' })) -UISequence @((& $row @{ Action = 'SetSrv'; Condition = '' })) `
+            -LaunchConditions @((& $row @{ Condition = 'VersionNT>=603'; Description = 'Windows 8.1 or later' })) -Media @((& $row @{ DiskId = '1'; Cabinet = 'data1.cab' })) -WordCount 0 -Template 'x64;1033'
+        $m.CustomActions[0].Action | Should -Be 'CheckLic'
+        ($m.CustomActions | Where-Object Action -EQ 'SetSrv').UIOnly | Should -BeTrue
+        ($m.CustomActions | Where-Object Action -EQ 'SetSrv').Note | Should -Match 'SERVERNAME'
+        ($m.Warnings -join ' ') | Should -Match 'ALLUSERS'
+        ($m.Warnings -join ' ') | Should -Match 'External \.cab'
+        ($m.Warnings -join ' ') | Should -Match 'Windows 8\.1'
+        $m.InterestingProperties.Property | Should -Contain 'AUTOUPDATE'
+        $m.AddLocalHint | Should -Be 'ADDLOCAL=Main'
+        $m.Platform | Should -Be 'x64'
+    }
+    It 'parses transform property lines and refuses bad ones' {
+        $h = ConvertFrom-PKSPropertyLines -Text "# note`nALLUSERS=1`n  LICENSESERVER = ""lic01:27000""`n"
+        $h['ALLUSERS'] | Should -Be '1'
+        $h['LICENSESERVER'] | Should -Be 'lic01:27000'
+        { ConvertFrom-PKSPropertyLines -Text 'not a property' } | Should -Throw '*PROPERTY=Value*'
+        { ConvertFrom-PKSPropertyLines -Text "X=it's" } | Should -Throw '*Single quotes*'
+    }
+    It 'knows how to record and replay answer files' {
+        $r = Get-PKSRecordArguments -Type InstallShield -FileName 'setup.exe'
+        $r.Arguments | Should -Match '/r /f1'
+        $r.AnswerFile | Should -Be 'setup.iss'
+        $errs = $null
+        foreach ($t in 'InstallShield', 'InnoSetup', 'InstallAnywhere')
+        {
+            [void][System.Management.Automation.Language.Parser]::ParseInput((Get-PKSRecordArguments -Type $t).Replay, [ref]$null, [ref]$errs)
+            $errs | Should -HaveCount 0
+        }
+        Get-PKSRecordArguments -Type NSIS | Should -BeNullOrEmpty
+    }
+    It 'prepares help and record sessions' {
+        $s = New-PKSCaptureSession -InstallerPath $crazy -Mode Record -Arguments '/r /f1"C:\Cap\Results\Payload\setup.iss"' -Replay 'Start-ADTProcess x' -ProbeUninstall -WorkRoot (Join-Path $tmp 'cap2')
+        $cfg = Get-Content -LiteralPath (Join-Path (Join-Path $s.Folder 'Runner') 'capture.json') -Raw | ConvertFrom-Json
+        $cfg.Mode | Should -Be 'Record'
+        $cfg.Arguments | Should -Match 'setup\.iss'
+        $cfg.ProbeUninstall | Should -BeTrue
+        $cfg.Replay | Should -Be 'Start-ADTProcess x'
+    }
+    It 'uses the verified silent uninstall, the main EXE and the recorded answer file' {
+        $c = [pscustomobject]@{
+            Mode = 'Probe'; Installer = 'tool-setup.exe'; Replay = ''
+            Attempts = @([pscustomobject]@{ Switches = '/S'; ExitCode = 0; Result = 'INSTALLED silently: Tool 3.1' })
+            UninstallAttempts = @([pscustomobject]@{ Command = 'C:\Program Files\Tool\uninst.exe /VERYSILENT'; Result = 'Hung (waiting for a click?)'; ExitCode = $null }, [pscustomobject]@{ Command = 'C:\Program Files\Tool\uninst.exe /S'; Result = 'REMOVED silently'; ExitCode = 0 })
+            NewUninstall = @([pscustomobject]@{ Key = 'Tool'; DisplayName = 'Tool'; DisplayVersion = '3.1'; WindowsInstaller = $false; UninstallString = '"C:\Program Files\Tool\uninst.exe"'; QuietUninstallString = $null })
+            MainExecutables = @([pscustomobject]@{ Path = 'C:\Program Files\Tool\tool.exe'; FileVersion = '3.1.0.12' })
+            Help = @([pscustomobject]@{ Switch = '/?'; Text = 'Usage: /S silent' })
+        }
+        $r = ConvertFrom-PKSCapture -Capture $c
+        $r.Code | Should -Match "Uninstall-ADTApplication -Name 'Tool' -ApplicationType EXE -ArgumentList '/S'"
+        $r.Code | Should -Match '%ProgramFiles%\\Tool\\tool\.exe  version >= 3\.1\.0\.12'
+        ($r.Findings | Where-Object Kind -EQ 'Help screen').Value | Should -Match 'Usage'
+        $rec = Get-PKSRecordArguments -Type InnoSetup
+        $c2 = [pscustomobject]@{ Mode = 'Record'; Installer = 'setup.exe'; Replay = $rec.Replay; Attempts = @(); Payload = @([pscustomobject]@{ Name = 'setup.inf'; Original = 'setup.inf'; SizeKB = 1 }) }
+        $r2 = ConvertFrom-PKSCapture -Capture $c2
+        $r2.AnswerFile.Name | Should -Be 'setup.inf'
+        $r2.Code | Should -Match 'LOADINF'
+    }
     It 'turns a capture into PSADT code (working switch, extracted MSI, uninstall, detection)' {
         $r = ConvertFrom-PKSCapture -Capture $capture
         $r.Winner.Switches | Should -Be '/quiet'

@@ -132,6 +132,11 @@ Packager Studio > **Reverse engineer** (or *Not silent? Reverse engineer it* on 
 - **How to unpack it**: extraction commands per technology (Burn `-layout`, InstallShield `/a` and `/r`, `innoextract`, Advanced Installer `/extract`...) and **Extract with 7-Zip** (read-only, nothing runs).
 - **Watch a manual install** in Windows Sandbox: you click through the setup; Studio records every command line (how the bootstrapper calls msiexec, with which properties), copies any MSI/CAB/MST dropped in TEMP before it is deleted, and lists what was installed (uninstall entry, services, shortcuts, folders, tasks).
 - **Probe silent switches** in Windows Sandbox: tries each switch until one installs without a click (a setup still waiting after the timeout is stopped).
+- **Capture help screens**: runs `/?`, `/help`, `-h`, `--help` in the sandbox and reads the text of the dialog or console (UI Automation).
+- **Record answer file**: InstallShield (`setup.iss`), Inno Setup (`setup.inf`), InstallAnywhere (`installer.properties`) - click through once, get the silent replay line.
+- **Silent uninstall** is searched too (quiet string, then the uninstaller with common switches) and verified.
+- File identity: version info, signer, requested execution level (asInvoker = per-user installer warning).
+- **MSI inspector & transform**: custom actions with risk (VBScript, EXE, error actions, UI-only actions skipped by /qn), launch conditions, features, public properties - and a transform (.mst) with your property values (the MSI is never modified).
 - Result: ready-to-copy PSADT install / uninstall / detection code. The setup never runs on your own PC.
 
 ### Check & test a package

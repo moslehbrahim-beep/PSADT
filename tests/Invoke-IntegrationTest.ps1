@@ -143,6 +143,28 @@ $qaFails = @($qa | Where-Object Status -EQ 'Fail')
 Assert-True ($qaFails.Count -eq 0) "Quality check has no blocking issue $(($qaFails | ForEach-Object { "[$($_.Check): $($_.Detail)]" }) -join ' ')"
 $sheet = New-PKSReviewSheet -Path (Join-Path $txtOutput.Text $pkgName) -Results $qa
 Assert-True ((Test-Path $sheet) -and ((Get-Content $sheet -Raw) -match 'Ready')) 'Review sheet created'
+
+if ($Scenario -eq 'Msi')
+{
+    # Reverse engineer: MSI inspector and transform on the real 7-Zip MSI
+    $msiPath = Join-Path $srcDir $fileName
+    $md = Get-PKSMsiDetails -Path $msiPath
+    Write-Host "MSI inspector: $($md.ProductName) $($md.ProductVersion) $($md.Platform), $($md.FileCount) files, $(@($md.CustomActions).Count) custom actions, $(@($md.Features).Count) features"
+    Assert-True ($md.ProductCode -eq $props.ProductCode) 'MSI inspector reads the ProductCode'
+    Assert-True ($md.FileCount -gt 0 -and @($md.Features).Count -gt 0) 'MSI inspector reads files and features'
+    $mst = New-PKSMsiTransform -MsiPath $msiPath -Properties ([ordered]@{ ALLUSERS = '1'; PKSTESTPROP = 'hello' }) -OutputPath (Join-Path $WorkDir 'test.mst')
+    Assert-True (Test-Path $mst) 'Transform (.mst) created'
+    $wi = New-Object -ComObject WindowsInstaller.Installer
+    $db = $wi.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $wi, @($msiPath, 0))
+    [void]$db.GetType().InvokeMember('ApplyTransform', 'InvokeMethod', $null, $db, @($mst, 0))
+    $v = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Value FROM Property WHERE Property='PKSTESTPROP'"))
+    [void]$v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, $null)
+    $rec = $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, $null)
+    $val = if ($rec) { $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 1) } else { '' }
+    Assert-True ($val -eq 'hello') "Transform sets the property when applied (got '$val')"
+    [void]$v.GetType().InvokeMember('Close', 'InvokeMethod', $null, $v, $null)
+    $v = $null; $rec = $null; $db = $null; $wi = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+}
 if ($chkIntuneWin.Checked) { Assert-True (Test-Path (Join-Path $script:intuneFolder "$pkgName.intunewin")) '.intunewin built' }
 
 Assert-True (-not (Test-Detection)) 'Not detected before install'

@@ -1685,6 +1685,7 @@ function Get-PKSReverseReport
     param([Parameter(Mandatory = $true)][System.String]$Path)
 
     $info = Get-PKSInstallerInfo -Path $Path
+    $identity = Get-PKSFileIdentity -Path $Path
     $payloads = @(Find-PKSEmbeddedPayload -Path $Path)
     $hints = @(Get-PKSSwitchHints -Path $Path)
     $probe = New-Object System.Collections.Generic.List[string]
@@ -1701,8 +1702,11 @@ function Get-PKSReverseReport
     $summary.Add("Technology: $($info.TypeName)$(if ($info.Evidence) { " ($($info.Evidence))" })")
     if ($payloads | Where-Object Payload -EQ 'MSI / OLE package') { $summary.Add('An MSI is packed inside: extracting it is usually the cleanest package.') }
     if ($info.Type -eq 'Unknown') { $summary.Add('Unknown technology: use the switch hints, then "Probe silent switches" in Windows Sandbox.') }
+    foreach ($n in $identity.Notes) { $summary.Add($n) }
     [pscustomobject]@{
         Info          = $info
+        Identity      = $identity
+        Record        = (Get-PKSRecordArguments -Type $info.Type -FileName $info.FileName)
         Payloads      = $payloads
         SwitchHints   = $hints
         Extraction    = @(Get-PKSExtractionMethods -Type $info.Type -FileName $info.FileName)
@@ -1722,12 +1726,14 @@ function Get-PKSCaptureRunnerScript
     param()
     return @'
 # Packager Studio - installer capture (runs inside Windows Sandbox as administrator)
+# Modes: Capture (you click through), Probe (tries switches), Help (reads help screens), Record (answer file).
 $ErrorActionPreference = 'Continue'
 $cfg = Get-Content -LiteralPath 'C:\Cap\Runner\capture.json' -Raw | ConvertFrom-Json
 $out = 'C:\Cap\Results'
 $payloadDir = Join-Path $out 'Payload'
 New-Item -ItemType Directory -Path $payloadDir -Force | Out-Null
 function Write-Progress2([string]$t) { Set-Content -LiteralPath "$out\progress.txt" -Value $t; Write-Host "== $t" -ForegroundColor Cyan }
+try { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes } catch { $null = $_ }
 
 function Get-UninstallEntries
 {
@@ -1742,18 +1748,61 @@ function Get-UninstallEntries
         }
     }
 }
+function Get-RegistryKeys
+{
+    foreach ($root in 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE')
+    {
+        foreach ($k in Get-ChildItem -Path $root -ErrorAction SilentlyContinue)
+        {
+            $k.Name
+            if ($k.PSChildName -notin 'Microsoft', 'Classes', 'Policies', 'WOW6432Node', 'Wow6432Node') { Get-ChildItem -Path $k.PSPath -ErrorAction SilentlyContinue | ForEach-Object Name }
+        }
+    }
+}
 function Get-Snapshot
 {
     @{
         Uninstall = @(Get-UninstallEntries)
         Services  = @(Get-Service | ForEach-Object Name)
         Shortcuts = @(Get-ChildItem 'C:\ProgramData\Microsoft\Windows\Start Menu', "$env:APPDATA\Microsoft\Windows\Start Menu", 'C:\Users\Public\Desktop', "$env:USERPROFILE\Desktop" -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object FullName)
-        Folders   = @(Get-ChildItem 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData', "$env:LOCALAPPDATA", "$env:LOCALAPPDATA\Programs" -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
+        Folders   = @(Get-ChildItem 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData', "$env:LOCALAPPDATA", "$env:LOCALAPPDATA\Programs", "$env:APPDATA" -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
         Tasks     = @(Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object { $_.TaskPath + $_.TaskName })
+        Registry  = @(Get-RegistryKeys)
     }
 }
 
-# Copy every MSI / MST / MSP / CAB / ISS / INI / XML dropped anywhere while the setup runs (bootstrappers delete them quickly).
+# Text of every window of the given processes (buttons, labels, edit boxes) through UI Automation.
+function Get-WindowText([int[]]$ProcessIds)
+{
+    $lines = New-Object System.Collections.Generic.List[string]
+    try
+    {
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        foreach ($id in $ProcessIds)
+        {
+            $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $id)
+            foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond))
+            {
+                $lines.Add("[Window] $($w.Current.Name)")
+                $all = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                $n = 0
+                foreach ($e in $all)
+                {
+                    if ($n++ -gt 300) { break }
+                    $t = $e.Current.Name
+                    try { $vp = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); if ($vp.Current.Value) { $t = $vp.Current.Value } } catch { $null = $_ }
+                    if ($t -and $t.Trim() -and -not $lines.Contains($t.Trim())) { $lines.Add($t.Trim()) }
+                }
+            }
+        }
+    }
+    catch { $lines.Add("(window text not readable: $($_.Exception.Message))") }
+    $text = $lines -join "`n"
+    if ($text.Length -gt 4000) { $text = $text.Substring(0, 4000) + ' ...' }
+    return $text
+}
+
+# Copy every MSI / MST / MSP / CAB / ISS / INI / XML dropped while the setup runs (bootstrappers delete them quickly).
 $watchers = foreach ($dir in @("$env:TEMP", 'C:\Windows\Temp', 'C:\ProgramData', "$env:LOCALAPPDATA", 'C:\Windows\Installer') | Select-Object -Unique)
 {
     if (-not (Test-Path $dir)) { continue }
@@ -1789,10 +1838,11 @@ function Update-Processes
     foreach ($p in Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
     {
         if ($script:baseline.ContainsKey([int]$p.ProcessId) -or $procs.ContainsKey([int]$p.ProcessId) -or $own -contains $p.ProcessId) { continue }
-        if ($p.Name -match '^(conhost|WmiPrvSE|svchost|backgroundTaskHost|RuntimeBroker|SearchProtocolHost|dllhost|smartscreen|consent|taskhostw|sihost|ctfmon|TrustedInstaller|TiWorker|MoUsoCoreWorker|wermgr|WerFault)\.exe$') { continue }
+        if ($p.Name -match '^(conhost|WmiPrvSE|svchost|backgroundTaskHost|RuntimeBroker|SearchProtocolHost|dllhost|smartscreen|consent|taskhostw|sihost|ctfmon|TrustedInstaller|TiWorker|MoUsoCoreWorker|wermgr|WerFault|powershell)\.exe$') { continue }
         $procs[[int]$p.ProcessId] = [pscustomobject]@{ Name = $p.Name; ParentId = [int]$p.ParentProcessId; CommandLine = $p.CommandLine; Path = $p.ExecutablePath; Seen = (Get-Date -Format 'HH:mm:ss') }
     }
 }
+function Get-LiveIds { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $procs.ContainsKey($_.Id) } | ForEach-Object Id) }
 function Wait-Tree([System.Diagnostics.Process]$Main, [int]$TimeoutSec)
 {
     $start = Get-Date
@@ -1801,13 +1851,14 @@ function Wait-Tree([System.Diagnostics.Process]$Main, [int]$TimeoutSec)
         Update-Processes; Start-Sleep -Milliseconds 400
         if ($TimeoutSec -and ((Get-Date) - $start).TotalSeconds -gt $TimeoutSec) { return $false }
     }
-    # Children (msiexec, real setup) may keep running after the bootstrapper exits.
+    # Children (msiexec, real setup, NSIS uninstaller copy in TEMP) may keep running after the main process exits.
     $quiet = 0
-    while ($quiet -lt 8 -and ((Get-Date) - $start).TotalSeconds -lt [System.Math]::Max($TimeoutSec, 1800))
+    while ($quiet -lt 8)
     {
+        if ($TimeoutSec -and ((Get-Date) - $start).TotalSeconds -gt ($TimeoutSec + 30)) { return $false }
         Update-Processes
         $busy = Get-CimInstance Win32_Process | Where-Object { $procs.ContainsKey([int]$_.ProcessId) -and $_.Name -notmatch '^(msiexec)\.exe$' }
-        $msi = Get-CimInstance Win32_Process -Filter "Name='msiexec.exe'" | Where-Object { $_.CommandLine -notmatch '/V$|/V\s*$' }
+        $msi = Get-CimInstance Win32_Process -Filter "Name='msiexec.exe'" | Where-Object { $_.CommandLine -notmatch '/V\s*$' }
         if ($busy -or $msi) { $quiet = 0 } else { $quiet++ }
         Start-Sleep -Milliseconds 500
     }
@@ -1817,41 +1868,105 @@ function Stop-Tree
 {
     foreach ($id in @($procs.Keys)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
     Get-Process msiexec -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $script:t0 } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+}
+function Split-CommandLine([string]$Line)
+{
+    if ($Line -match '^\s*"([^"]+)"\s*(.*)$') { return @($Matches[1], $Matches[2]) }
+    if ($Line -match '^\s*(\S+\.exe)\s*(.*)$') { return @($Matches[1], $Matches[2]) }
+    return @($Line, '')
 }
 
 $installer = Join-Path 'C:\Cap\Installer' $cfg.FileName
 $attempts = New-Object System.Collections.Generic.List[object]
+$uninstallAttempts = New-Object System.Collections.Generic.List[object]
+$help = New-Object System.Collections.Generic.List[object]
 Write-Progress2 'Taking the "before" snapshot'
 $before = Get-Snapshot
 $script:baseline = @{}; Get-CimInstance Win32_Process | ForEach-Object { $script:baseline[[int]$_.ProcessId] = $true }
 $script:t0 = Get-Date
 try
 {
-    if ($cfg.Mode -eq 'Capture')
+    switch ($cfg.Mode)
     {
-        Write-Progress2 'Waiting for you: click through the installer in the sandbox window'
-        $p = Start-Process -FilePath $installer -ArgumentList $cfg.Arguments -PassThru
-        [void](Wait-Tree $p 0)
-        $attempts.Add([pscustomobject]@{ Switches = "$($cfg.Arguments)"; ExitCode = $p.ExitCode; Result = 'Manual install finished'; Seconds = [int]((Get-Date) - $script:t0).TotalSeconds })
-    }
-    else
-    {
-        foreach ($sw in $cfg.Switches)
+        'Help'
         {
-            Write-Progress2 "Trying: $($cfg.FileName) $sw"
+            foreach ($sw in $cfg.Switches)
+            {
+                Write-Progress2 "Help screen: $($cfg.FileName) $sw"
+                $so = Join-Path $out "stdout-$([guid]::NewGuid().ToString('N')).txt"
+                try { $p = Start-Process -FilePath $installer -ArgumentList $sw -PassThru -RedirectStandardOutput $so -ErrorAction Stop } catch { $p = Start-Process -FilePath $installer -ArgumentList $sw -PassThru }
+                $deadline = (Get-Date).AddSeconds([System.Math]::Max(8, [int]$cfg.HelpSeconds))
+                while (-not $p.HasExited -and (Get-Date) -lt $deadline) { Update-Processes; Start-Sleep -Milliseconds 500 }
+                Start-Sleep -Seconds 2; Update-Processes
+                $text = Get-WindowText -ProcessIds (@($p.Id) + (Get-LiveIds))
+                $console = if (Test-Path $so) { (Get-Content -LiteralPath $so -Raw -ErrorAction SilentlyContinue) } else { '' }
+                $help.Add([pscustomobject]@{ Switch = $sw; ExitCode = $(if ($p.HasExited) { $p.ExitCode } else { $null }); Text = (@($console, $text) | Where-Object { $_ -and $_.Trim() }) -join "`n" })
+                Stop-Tree
+                $new = @(Get-UninstallEntries | Where-Object { $k = $_.Key; -not ($before.Uninstall | Where-Object Key -EQ $k) })
+                if ($new) { $help[-1].Text += "`n(!) '$sw' started a real install: $($new[0].DisplayName)"; break }
+            }
+        }
+        'Probe'
+        {
+            foreach ($sw in $cfg.Switches)
+            {
+                Write-Progress2 "Trying: $($cfg.FileName) $sw"
+                $t = Get-Date
+                $p = Start-Process -FilePath $installer -ArgumentList $sw -PassThru
+                $done = Wait-Tree $p $cfg.TimeoutSeconds
+                $windowText = if (-not $done) { Get-WindowText -ProcessIds (Get-LiveIds) } else { '' }
+                if (-not $done) { Stop-Tree }
+                $new = @(Get-UninstallEntries | Where-Object { $k = $_.Key; -not ($before.Uninstall | Where-Object Key -EQ $k) })
+                $result = if (-not $done) { "Hung after $($cfg.TimeoutSeconds) s (waiting for a click?)" } elseif ($new) { "INSTALLED silently: $($new[0].DisplayName) $($new[0].DisplayVersion)" } else { 'Exited, nothing installed' }
+                $attempts.Add([pscustomobject]@{ Switches = $sw; ExitCode = $(if ($done) { $p.ExitCode } else { $null }); Result = $result; Seconds = [int]((Get-Date) - $t).TotalSeconds; Windows = $windowText })
+                if ($done -and $new) { break }
+            }
+        }
+        default
+        {
+            if ($cfg.Mode -eq 'Record') { Write-Progress2 'Recording: click through the installer with the options you want - your answers are saved' }
+            else { Write-Progress2 'Waiting for you: click through the installer in the sandbox window' }
+            $p = if ($cfg.Arguments) { Start-Process -FilePath $installer -ArgumentList $cfg.Arguments -PassThru } else { Start-Process -FilePath $installer -PassThru }
+            [void](Wait-Tree $p 0)
+            $attempts.Add([pscustomobject]@{ Switches = "$($cfg.Arguments)"; ExitCode = $p.ExitCode; Result = $(if ($cfg.Mode -eq 'Record') { 'Recording finished' } else { 'Manual install finished' }); Seconds = [int]((Get-Date) - $script:t0).TotalSeconds; Windows = '' })
+        }
+    }
+
+    # Silent uninstall: try the vendor's quiet string, then the uninstaller with common switches, until the entry disappears.
+    $installed = @(Get-UninstallEntries | Where-Object { $k = $_.Key; -not ($before.Uninstall | Where-Object Key -EQ $k) }) | Select-Object -First 1
+    if ($installed -and $cfg.ProbeUninstall -and $cfg.Mode -ne 'Help')
+    {
+        $candidates = New-Object System.Collections.Generic.List[object]
+        if ($installed.WindowsInstaller -and $installed.Key -match '^\{') { $candidates.Add(@('msiexec.exe', "/x $($installed.Key) /qn /norestart")) }
+        if ($installed.QuietUninstallString) { $candidates.Add((Split-CommandLine $installed.QuietUninstallString)) }
+        if ($installed.UninstallString -and -not $installed.WindowsInstaller)
+        {
+            $exe, $args0 = Split-CommandLine $installed.UninstallString
+            foreach ($s in '/S', '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '/quiet /norestart', '/uninstall /quiet /norestart', '/SILENT', '-silent', '/qn', '--uninstall -s', '-s', '/s')
+            {
+                $candidates.Add(@($exe, ("$args0 $s").Trim()))
+            }
+        }
+        foreach ($c in $candidates)
+        {
+            if (-not (Get-UninstallEntries | Where-Object Key -EQ $installed.Key)) { break }
+            Write-Progress2 "Silent uninstall: $($c[0]) $($c[1])"
             $t = Get-Date
-            $p = Start-Process -FilePath $installer -ArgumentList $sw -PassThru
-            $done = Wait-Tree $p $cfg.TimeoutSeconds
-            $windows = @(Get-Process | Where-Object { $_.MainWindowTitle -and $procs.ContainsKey($_.Id) } | ForEach-Object { "$($_.ProcessName): $($_.MainWindowTitle)" })
+            try { $p = Start-Process -FilePath $c[0] -ArgumentList $c[1] -PassThru -ErrorAction Stop } catch { $uninstallAttempts.Add([pscustomobject]@{ Command = "$($c[0]) $($c[1])"; Result = "Could not start: $($_.Exception.Message)"; ExitCode = $null }); continue }
+            $done = Wait-Tree $p ([System.Math]::Min([int]$cfg.TimeoutSeconds, 180))
+            $windowText = if (-not $done) { Get-WindowText -ProcessIds (Get-LiveIds) } else { '' }
             if (-not $done) { Stop-Tree }
-            $new = @(Get-UninstallEntries | Where-Object { $k = $_.Key; -not ($before.Uninstall | Where-Object Key -EQ $k) })
-            $result = if (-not $done) { "Hung after $($cfg.TimeoutSeconds) s (waiting for a click?) $($windows -join '; ')" } elseif ($new) { "INSTALLED silently: $($new[0].DisplayName) $($new[0].DisplayVersion)" } else { 'Exited, nothing installed' }
-            $attempts.Add([pscustomobject]@{ Switches = $sw; ExitCode = $(if ($done) { $p.ExitCode } else { $null }); Result = $result; Seconds = [int]((Get-Date) - $t).TotalSeconds; Windows = ($windows -join '; ') })
-            if ($done -and $new) { break }
+            $gone = -not (Get-UninstallEntries | Where-Object Key -EQ $installed.Key)
+            $uninstallAttempts.Add([pscustomobject]@{
+                    Command = "$($c[0]) $($c[1])"; ExitCode = $(if ($done) { $p.ExitCode } else { $null }); Seconds = [int]((Get-Date) - $t).TotalSeconds; Windows = $windowText
+                    Result = $(if ($gone -and $done) { 'REMOVED silently' } elseif (-not $done) { 'Hung (waiting for a click?)' } else { 'Exited, still installed' })
+                })
+            if ($gone) { break }
         }
     }
 }
-catch { $attempts.Add([pscustomobject]@{ Switches = ''; ExitCode = $null; Result = "Runner error: $($_.Exception.Message)"; Seconds = 0 }) }
+catch { $attempts.Add([pscustomobject]@{ Switches = ''; ExitCode = $null; Result = "Runner error: $($_.Exception.Message)"; Seconds = 0; Windows = '' }) }
 
 Write-Progress2 'Taking the "after" snapshot'
 Start-Sleep -Seconds 2
@@ -1859,19 +1974,32 @@ $after = Get-Snapshot
 Get-EventSubscriber | Unregister-Event -ErrorAction SilentlyContinue
 $diff = { param($a, $b) @($b | Where-Object { $a -notcontains $_ }) }
 $newUninstall = @($after.Uninstall | Where-Object { $k = $_.Key; -not ($before.Uninstall | Where-Object Key -EQ $k) })
+# What was installed even if it was removed again by the uninstall probe: keep the entry seen right after install.
+if (-not $newUninstall -and $installed) { $newUninstall = @($installed) }
+$newFolders = & $diff $before.Folders $after.Folders
+$mainExes = foreach ($f in @($newFolders) + @($installed.InstallLocation | Where-Object { $_ -and (Test-Path $_) }))
+{
+    Get-ChildItem -LiteralPath $f -Filter *.exe -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '(?i)unins|uninst|setup|update|crash|helper|install' } |
+        Sort-Object Length -Descending | Select-Object -First 3 | ForEach-Object { [pscustomobject]@{ Path = $_.FullName; FileVersion = $_.VersionInfo.FileVersion; ProductVersion = $_.VersionInfo.ProductVersion; SizeMB = [math]::Round($_.Length / 1MB, 1) } }
+}
 foreach ($l in 'C:\Windows\Logs', "$env:TEMP", 'C:\Windows\Temp') { Get-ChildItem $l -Filter *.log -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $script:t0 -and $_.Length -lt 50MB } | Copy-Item -Destination $payloadDir -Force -ErrorAction SilentlyContinue }
 [pscustomobject]@{
-    Mode         = $cfg.Mode
-    Installer    = $cfg.FileName
-    Finished     = (Get-Date -Format 'yyyy-MM-dd HH:mm')
-    Attempts     = $attempts
-    Processes    = @($procs.Values | Where-Object { $_.CommandLine } | Sort-Object Seen)
-    NewUninstall = $newUninstall
-    NewServices  = (& $diff $before.Services $after.Services)
-    NewShortcuts = (& $diff $before.Shortcuts $after.Shortcuts)
-    NewFolders   = (& $diff $before.Folders $after.Folders)
-    NewTasks     = (& $diff $before.Tasks $after.Tasks)
-    Payload      = @(Get-ChildItem $payloadDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+    Mode              = $cfg.Mode
+    Installer         = $cfg.FileName
+    Replay            = $cfg.Replay
+    Finished          = (Get-Date -Format 'yyyy-MM-dd HH:mm')
+    Attempts          = $attempts
+    UninstallAttempts = $uninstallAttempts
+    Help              = $help
+    Processes         = @($procs.Values | Where-Object { $_.CommandLine } | Sort-Object Seen)
+    NewUninstall      = $newUninstall
+    NewServices       = (& $diff $before.Services $after.Services)
+    NewShortcuts      = (& $diff $before.Shortcuts $after.Shortcuts)
+    NewFolders        = $newFolders
+    NewTasks          = (& $diff $before.Tasks $after.Tasks)
+    NewRegistryKeys   = @(& $diff $before.Registry $after.Registry | Select-Object -First 40)
+    MainExecutables   = @($mainExes | Select-Object -First 6)
+    Payload           = @(Get-ChildItem $payloadDir -File -ErrorAction SilentlyContinue | ForEach-Object {
             $n = $_.Name
             $src = Get-Content -LiteralPath "$out\payload-index.txt" -ErrorAction SilentlyContinue | Where-Object { $_ -like "$n`t*" } | Select-Object -Last 1
             [pscustomobject]@{ Name = $n; Original = $(if ($src) { ($src -split "`t", 2)[1] } else { $n }); SizeKB = [int]($_.Length / 1KB) }
@@ -1890,10 +2018,13 @@ function New-PKSCaptureSession
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][System.String]$InstallerPath,
-        [ValidateSet('Capture', 'Probe')][System.String]$Mode = 'Capture',
+        [ValidateSet('Capture', 'Probe', 'Help', 'Record')][System.String]$Mode = 'Capture',
         [System.String[]]$Switches = @(),
         [System.String]$Arguments = '',
         [int]$TimeoutSeconds = 120,
+        [int]$HelpSeconds = 12,
+        [switch]$ProbeUninstall,
+        [System.String]$Replay = '',
         [System.String]$WorkRoot = (Join-Path ([System.IO.Path]::GetTempPath()) 'PackagerStudio\Capture'),
         [switch]$NoNetwork
     )
@@ -1905,7 +2036,7 @@ function New-PKSCaptureSession
     New-Item -ItemType Directory -Path $runner, $results -Force | Out-Null
     $utf8 = New-Object System.Text.UTF8Encoding($true)
     [System.IO.File]::WriteAllText((Join-Path $runner 'Capture-Installer.ps1'), (Get-PKSCaptureRunnerScript), $utf8)
-    [ordered]@{ Mode = $Mode; FileName = $file.Name; Switches = @($Switches | Where-Object { $_ }); Arguments = $Arguments; TimeoutSeconds = $TimeoutSeconds } |
+    [ordered]@{ Mode = $Mode; FileName = $file.Name; Switches = @($Switches | Where-Object { $_ }); Arguments = $Arguments; TimeoutSeconds = $TimeoutSeconds; HelpSeconds = $HelpSeconds; ProbeUninstall = [bool]$ProbeUninstall; Replay = $Replay } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runner 'capture.json') -Encoding UTF8
     $esc = { param($p) [System.Security.SecurityElement]::Escape($p) }
     $wsb = @(
@@ -1936,22 +2067,33 @@ function ConvertFrom-PKSCapture
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)]$Capture)
 
+    $prop = { param($n) if ($Capture.PSObject.Properties[$n]) { @($Capture.$n | Where-Object { $null -ne $_ }) } else { @() } }
     $f = New-Object System.Collections.Generic.List[object]
     $add = { param($k, $v) $f.Add([pscustomobject]@{ Kind = $k; Value = [System.String]$v }) }
-    foreach ($a in @($Capture.Attempts)) { & $add 'Attempt' "$($a.Switches)  ->  $($a.Result)$(if ($null -ne $a.ExitCode) { " (exit $($a.ExitCode))" })" }
-    foreach ($p in @($Capture.Processes)) { & $add 'Process' $p.CommandLine }
-    foreach ($u in @($Capture.NewUninstall)) { & $add 'Installed' "$($u.DisplayName) $($u.DisplayVersion) [$($u.Key)] $(if ($u.WindowsInstaller) { '(MSI)' })" }
-    foreach ($x in @($Capture.Payload)) { & $add 'Captured file' "$($x.Name) ($($x.SizeKB) KB)" }
-    foreach ($s in @($Capture.NewServices)) { & $add 'Service' $s }
-    foreach ($s in @($Capture.NewShortcuts)) { & $add 'Shortcut' $s }
-    foreach ($s in @($Capture.NewTasks)) { & $add 'Scheduled task' $s }
-    foreach ($s in @($Capture.NewFolders)) { & $add 'Folder' $s }
+    foreach ($h in & $prop 'Help') { & $add 'Help screen' "$($h.Switch): $(if ($h.Text) { $h.Text } else { '(no window, no console output)' })" }
+    foreach ($a in & $prop 'Attempts') { & $add 'Attempt' "$($a.Switches)  ->  $($a.Result)$(if ($null -ne $a.ExitCode) { " (exit $($a.ExitCode))" })$(if ($a.PSObject.Properties['Windows'] -and $a.Windows) { "`n    Window: $($a.Windows -replace "`n", ' | ')" })" }
+    foreach ($a in & $prop 'UninstallAttempts') { & $add 'Uninstall try' "$($a.Command)  ->  $($a.Result)$(if ($null -ne $a.ExitCode) { " (exit $($a.ExitCode))" })" }
+    foreach ($p in & $prop 'Processes') { & $add 'Process' $p.CommandLine }
+    foreach ($u in & $prop 'NewUninstall') { & $add 'Installed' "$($u.DisplayName) $($u.DisplayVersion) [$($u.Key)] $(if ($u.WindowsInstaller) { '(MSI)' })" }
+    foreach ($x in & $prop 'Payload') { & $add $(if ($x.Name -match '(?i)\.(iss|inf|properties)$') { 'Answer file' } else { 'Captured file' }) "$($x.Name) ($($x.SizeKB) KB)" }
+    foreach ($e in & $prop 'MainExecutables') { & $add 'Main EXE' "$($e.Path)  version $($e.FileVersion)" }
+    foreach ($s in & $prop 'NewServices') { & $add 'Service' $s }
+    foreach ($s in & $prop 'NewShortcuts') { & $add 'Shortcut' $s }
+    foreach ($s in & $prop 'NewTasks') { & $add 'Scheduled task' $s }
+    foreach ($s in & $prop 'NewFolders') { & $add 'Folder' $s }
+    foreach ($s in & $prop 'NewRegistryKeys') { & $add 'Registry key' $s }
 
     $code = New-Object System.Collections.Generic.List[string]
-    $winner = @($Capture.Attempts) | Where-Object { $_.Result -like 'INSTALLED silently*' } | Select-Object -First 1
-    $msiCalls = @($Capture.Processes | Where-Object { $_.Name -match '^msiexec\.exe$' -and $_.CommandLine -match '(?i)/i\s|/package' })
-    $capturedMsi = @($Capture.Payload | Where-Object { $_.Name -match '(?i)\.msi$' } | Sort-Object SizeKB -Descending)
+    $winner = & $prop 'Attempts' | Where-Object { $_.Result -like 'INSTALLED silently*' } | Select-Object -First 1
+    $msiCalls = @(& $prop 'Processes' | Where-Object { $_.Name -match '^msiexec\.exe$' -and $_.CommandLine -match '(?i)/i\s|/package' })
+    $capturedMsi = @(& $prop 'Payload' | Where-Object { $_.Name -match '(?i)\.msi$' } | Sort-Object SizeKB -Descending)
+    $answer = @(& $prop 'Payload' | Where-Object { $_.Name -match '(?i)\.(iss|inf|properties)$' }) | Select-Object -First 1
     $code.Add('## Install')
+    if ($Capture.PSObject.Properties['Replay'] -and $Capture.Replay -and $answer)
+    {
+        $code.Add("# Recorded answer file: copy $($answer.Name) (Open captured files) next to $($Capture.Installer) in Files")
+        $code.Add($Capture.Replay)
+    }
     if ($winner) { $code.Add("Start-ADTProcess -FilePath '$($Capture.Installer)' -ArgumentList '$($winner.Switches -replace "'", "''")'") }
     if ($capturedMsi)
     {
@@ -1960,20 +2102,330 @@ function ConvertFrom-PKSCapture
         $orig = if ($capturedMsi[0].PSObject.Properties['Original'] -and $capturedMsi[0].Original) { Split-Path -Path ($capturedMsi[0].Original -replace '\\', '/') -Leaf } else { $capturedMsi[0].Name -replace '^.*_', '' }
         $code.Add("# Or deploy the extracted MSI (captured: $($capturedMsi[0].Name)) - copy it to Files as '$orig':")
         $code.Add("Start-ADTMsiProcess -Action Install -FilePath '$orig'$(if ($props) { " -AdditionalArgumentList '$($props -replace "'", "''")'" })")
-        if (@($Capture.Payload | Where-Object { $_.Name -match '(?i)\.cab$' }).Count) { $code.Add('# The MSI uses external .cab files (captured too): copy them next to the MSI in Files.') }
+        if (@(& $prop 'Payload' | Where-Object { $_.Name -match '(?i)\.cab$' }).Count) { $code.Add('# The MSI uses external .cab files (captured too): copy them next to the MSI in Files.') }
     }
-    if (-not $winner -and -not $capturedMsi) { $code.Add('# No silent switch found and no MSI captured - see the help text, the vendor documentation, or record an answer file.') }
-    $u = @($Capture.NewUninstall) | Select-Object -First 1
+    if ($code.Count -eq 1) { $code.Add('# No silent switch found and no MSI captured - try "Capture help screens", "Record answer file", or the vendor documentation.') }
+
+    $u = & $prop 'NewUninstall' | Select-Object -First 1
+    $unWinner = & $prop 'UninstallAttempts' | Where-Object { $_.Result -eq 'REMOVED silently' } | Select-Object -First 1
     if ($u)
     {
         $code.Add(''); $code.Add('## Uninstall')
+        $name = $u.DisplayName -replace "'", "''"
         if ($u.WindowsInstaller -and $u.Key -match '^\{[0-9A-Fa-f\-]{36}\}$') { $code.Add("Start-ADTMsiProcess -Action Uninstall -ProductCode '$($u.Key)'") }
-        elseif ($u.QuietUninstallString) { $code.Add("# QuietUninstallString: $($u.QuietUninstallString)"); $code.Add("Uninstall-ADTApplication -Name '$($u.DisplayName -replace "'", "''")' -ApplicationType EXE") }
-        else { $code.Add("# UninstallString: $($u.UninstallString)  (add its silent switch)"); $code.Add("Uninstall-ADTApplication -Name '$($u.DisplayName -replace "'", "''")' -ApplicationType EXE -ArgumentList '/S'") }
-        $code.Add(''); $code.Add('## Detection (wizard: "Programs list" or "MSI Product Code")')
+        elseif ($unWinner)
+        {
+            $extra = ''
+            $base = [System.String]$u.UninstallString
+            if ($base -match '^\s*"([^"]+)"\s*(.*)$' -or $base -match '^\s*(\S+\.exe)\s*(.*)$') { $baseArgs = $Matches[2].Trim() } else { $baseArgs = '' }
+            if ($unWinner.Command -match '^(.+?\.exe)\s*(.*)$') { $extra = $Matches[2].Trim(); if ($baseArgs -and $extra.StartsWith($baseArgs)) { $extra = $extra.Substring($baseArgs.Length).Trim() } }
+            $code.Add("# Verified in the sandbox: $($unWinner.Command)")
+            $code.Add("Uninstall-ADTApplication -Name '$name' -ApplicationType EXE$(if ($extra) { " -ArgumentList '$($extra -replace "'", "''")'" })")
+        }
+        elseif ($u.QuietUninstallString) { $code.Add("# QuietUninstallString: $($u.QuietUninstallString)"); $code.Add("Uninstall-ADTApplication -Name '$name' -ApplicationType EXE") }
+        else { $code.Add("# UninstallString: $($u.UninstallString)  (no silent switch verified - test it)"); $code.Add("Uninstall-ADTApplication -Name '$name' -ApplicationType EXE -ArgumentList '/S'") }
+
+        $code.Add(''); $code.Add('## Detection (wizard: "Programs list", "MSI Product Code" or "File")')
         if ($u.WindowsInstaller -and $u.Key -match '^\{') { $code.Add("MSI Product Code: $($u.Key)") } else { $code.Add("Programs list name: '$($u.DisplayName)*'  version >= $($u.DisplayVersion)") }
+        $exe = & $prop 'MainExecutables' | Where-Object { $_.FileVersion } | Select-Object -First 1
+        if ($exe) { $code.Add("File: $($exe.Path -replace '^C:\\Program Files \(x86\)', '%ProgramFiles(x86)%' -replace '^C:\\Program Files', '%ProgramFiles%')  version >= $($exe.FileVersion)") }
     }
-    [pscustomobject]@{ Findings = $f; Code = ($code -join "`r`n"); Winner = $winner; Installed = $u }
+    [pscustomobject]@{ Findings = $f; Code = ($code -join "`r`n"); Winner = $winner; UninstallWinner = $unWinner; Installed = $u; AnswerFile = $answer }
+}
+#endregion
+
+#region ------------------------------------------------------------ Reverse engineering: file identity & MSI inspector
+function Get-PKSFileIdentity
+{
+    <#
+    .SYNOPSIS
+        Who made the file and how it behaves: version resources, signer, requested execution level (manifest), SHA256.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Path)
+
+    $file = Get-Item -LiteralPath $Path
+    $vi = $null; try { $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($file.FullName) } catch { $vi = $null }
+    $s = Read-PKSFileSample -Path $file.FullName
+    $manifest = ''
+    $m = [regex]::Match($s.Head, '<assembly[\s\S]{0,20000}?</assembly>', 'IgnoreCase')
+    if ($m.Success) { $manifest = $m.Value }
+    $level = if ($manifest -match 'requestedExecutionLevel[^>]*level\s*=\s*["'']([^"'']+)') { $Matches[1] } else { '' }
+    $sig = $null
+    if (Get-Command -Name Get-AuthenticodeSignature -ErrorAction SilentlyContinue) { try { $sig = Get-AuthenticodeSignature -FilePath $file.FullName } catch { $sig = $null } }
+    $signer = if ($sig -and $sig.SignerCertificate) { $sig.SignerCertificate.Subject -replace '^CN="?([^",]+)"?.*$', '$1' } else { '' }
+
+    $notes = New-Object System.Collections.Generic.List[string]
+    switch ($level)
+    {
+        'asInvoker' { $notes.Add('Does not ask for admin rights: probably a per-user installer (installs under %LOCALAPPDATA%). In SYSTEM context it lands in the system profile - look for a machine-wide/MSI version or install in user context.') }
+        'requireAdministrator' { $notes.Add('Requests admin rights: machine-wide install expected (fine in SYSTEM context).') }
+        'highestAvailable' { $notes.Add('Elevates when it can: in SYSTEM it installs machine-wide, for a standard user it may install per-user.') }
+    }
+    $desc = "$($vi.FileDescription) $($vi.InternalName) $($vi.OriginalFilename) $($vi.Comments)"
+    $tech = @{
+        'InstallShield'       = 'InstallShield launcher: /s /v"/qn" for MSI-based, /r + /s /f1 (answer file) for InstallScript.'
+        'Inno Setup'          = 'Inno Setup: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-.'
+        'Nullsoft|NSIS'       = 'NSIS: /S (capital S).'
+        'Advanced Installer'  = 'Advanced Installer: /exenoui /qn.'
+        'WiX|Burn|Bootstrapper' = 'WiX Burn bundle: /quiet /norestart, -layout to extract.'
+        'InstallAware'        = 'InstallAware: /s; MSI inside can be extracted with /extract_all:<dir>.'
+        'Wise'                = 'Wise: /s.'
+        'Setup Factory'       = 'Setup Factory: /S.'
+        'InstallAnywhere|LaunchAnywhere' = 'InstallAnywhere: -i silent, record -r installer.properties.'
+        'Squirrel|Update\.exe' = 'Squirrel: --silent, per-user only.'
+    }
+    foreach ($k in $tech.Keys) { if ($desc -match $k) { $notes.Add("Version info mentions '$($Matches[0])': $($tech[$k])") } }
+    if ($sig -and $sig.Status -ne 'Valid') { $notes.Add("Signature: $($sig.Status) - check where this file comes from.") }
+
+    $sha = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    [pscustomobject]@{
+        FileName        = $file.Name
+        FileDescription = $vi.FileDescription
+        ProductName     = $vi.ProductName
+        ProductVersion  = $vi.ProductVersion
+        FileVersion     = $vi.FileVersion
+        CompanyName     = $vi.CompanyName
+        OriginalFilename = $vi.OriginalFilename
+        InternalName    = $vi.InternalName
+        ExecutionLevel  = $level
+        SignatureStatus = $(if ($sig) { [System.String]$sig.Status } else { 'Not checked' })
+        Signer          = $signer
+        SHA256          = $sha
+        Notes           = @($notes)
+    }
+}
+
+function Get-PKSCustomActionRisk
+{
+    <#
+    .SYNOPSIS
+        Explains an MSI custom action type (number from the CustomAction table) and what it means for a silent SYSTEM install.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][int]$Type)
+
+    $base = $Type -band 0x3F
+    $kind = switch ($base)
+    {
+        1 { 'DLL (stored in Binary)' } 17 { 'DLL (installed file)' } 2 { 'EXE (stored in Binary)' } 18 { 'EXE (installed file)' }
+        34 { 'EXE (in a folder)' } 50 { 'EXE (path in a property)' } 19 { 'Error message - stops the install' }
+        5 { 'JScript (Binary)' } 6 { 'VBScript (Binary)' } 21 { 'JScript (file)' } 22 { 'VBScript (file)' } 37 { 'JScript (inline)' } 38 { 'VBScript (inline)' }
+        53 { 'JScript (property)' } 54 { 'VBScript (property)' } 35 { 'Set folder' } 51 { 'Set property' } 7 { 'Nested MSI' } 23 { 'Nested MSI (source)' } 39 { 'Nested MSI (advertised)' }
+        default { "Type $base" }
+    }
+    $deferred = [bool]($Type -band 0x400)
+    $noImpersonate = [bool]($Type -band 0x800)
+    $risk = 'Low'; $note = ''
+    if ($base -in 5, 6, 21, 22, 37, 38, 53, 54) { $risk = 'High'; $note = 'Script custom action: breaks when VBScript is disabled (deprecated in Windows 11 24H2+) and often fails in SYSTEM context.' }
+    elseif ($base -in 2, 18, 34, 50) { $risk = 'Medium'; $note = 'Runs an EXE: may show a window, need network or hang silently - check it in the Sandbox capture.' }
+    elseif ($base -eq 19) { $risk = 'High'; $note = 'Shows an error and aborts when its condition is true - read the condition in InstallExecuteSequence.' }
+    elseif ($base -in 7, 23, 39) { $risk = 'Medium'; $note = 'Nested MSI: deprecated, uninstall is often incomplete.' }
+    elseif ($base -in 1, 17) { $risk = 'Low'; $note = 'DLL: usually vendor logic (licence check, prerequisite check).' }
+    if ($deferred -and -not $noImpersonate -and $base -notin 35, 51) { $note += ' Deferred but impersonated: runs as the user who started the install (SYSTEM in Intune).' }
+    [pscustomobject]@{ Kind = $kind; Deferred = $deferred; NoImpersonate = $noImpersonate; Risk = $risk; Note = $note.Trim() }
+}
+
+function Invoke-PKSMsiQuery
+{
+    # Rows of an MSI SQL query as objects (Windows Installer COM, Windows only). Columns = the names after SELECT.
+    param([Parameter(Mandatory = $true)]$Database, [Parameter(Mandatory = $true)][System.String]$Query, [Parameter(Mandatory = $true)][System.String[]]$Columns)
+    $call = { param($o, $n, $a) $o.GetType().InvokeMember($n, 'InvokeMethod', $null, $o, $a) }
+    $get = { param($o, $n, $a) $o.GetType().InvokeMember($n, 'GetProperty', $null, $o, $a) }
+    try { $view = & $call $Database 'OpenView' @($Query) } catch { return }   # table missing in this MSI
+    try
+    {
+        [void](& $call $view 'Execute' $null)
+        while ($null -ne ($rec = & $call $view 'Fetch' $null))
+        {
+            $row = [ordered]@{}
+            for ($i = 0; $i -lt $Columns.Count; $i++) { $row[$Columns[$i]] = & $get $rec 'StringData' @($i + 1) }
+            [pscustomobject]$row
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($rec)
+        }
+    }
+    finally
+    {
+        try { [void](& $call $view 'Close' $null) } catch { $null = $_ }
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($view)
+    }
+}
+
+function Get-PKSMsiDetails
+{
+    <#
+    .SYNOPSIS
+        Inside an MSI (Windows only): properties, features, custom actions with risk, launch conditions,
+        actions that only run in the UI sequence (skipped by /qn), services, shortcuts, upgrade codes.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Path)
+
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    try
+    {
+        $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @((Resolve-Path -LiteralPath $Path).ProviderPath, 0))
+        $props = @(Invoke-PKSMsiQuery $db 'SELECT `Property`, `Value` FROM `Property`' 'Property', 'Value')
+        $features = @(Invoke-PKSMsiQuery $db 'SELECT `Feature`, `Title`, `Level`, `Feature_Parent` FROM `Feature`' 'Feature', 'Title', 'Level', 'Parent')
+        $ca = @(Invoke-PKSMsiQuery $db 'SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`' 'Action', 'Type', 'Source', 'Target')
+        $exec = @(Invoke-PKSMsiQuery $db 'SELECT `Action`, `Condition` FROM `InstallExecuteSequence`' 'Action', 'Condition')
+        $uiSeq = @(Invoke-PKSMsiQuery $db 'SELECT `Action`, `Condition` FROM `InstallUISequence`' 'Action', 'Condition')
+        $launch = @(Invoke-PKSMsiQuery $db 'SELECT `Condition`, `Description` FROM `LaunchCondition`' 'Condition', 'Description')
+        $services = @(Invoke-PKSMsiQuery $db 'SELECT `Name`, `DisplayName`, `StartType` FROM `ServiceInstall`' 'Name', 'DisplayName', 'StartType')
+        $shortcuts = @(Invoke-PKSMsiQuery $db 'SELECT `Shortcut`, `Name`, `Directory_` FROM `Shortcut`' 'Shortcut', 'Name', 'Directory')
+        $upgrade = @(Invoke-PKSMsiQuery $db 'SELECT `UpgradeCode`, `VersionMin`, `VersionMax`, `Attributes`, `ActionProperty` FROM `Upgrade`' 'UpgradeCode', 'VersionMin', 'VersionMax', 'Attributes', 'ActionProperty')
+        $files = @(Invoke-PKSMsiQuery $db 'SELECT `File` FROM `File`' 'File').Count
+        $regs = @(Invoke-PKSMsiQuery $db 'SELECT `Registry` FROM `Registry`' 'Registry').Count
+        $media = @(Invoke-PKSMsiQuery $db 'SELECT `DiskId`, `Cabinet` FROM `Media`' 'DiskId', 'Cabinet')
+        $si = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, @(0))
+        $template = $si.GetType().InvokeMember('Property', 'GetProperty', $null, $si, @(7))
+        $wordCount = [int]$si.GetType().InvokeMember('Property', 'GetProperty', $null, $si, @(15))
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($si)
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($db)
+    }
+    finally
+    {
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
+        [System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers()
+    }
+    ConvertTo-PKSMsiReport -Properties $props -Features $features -CustomActions $ca -ExecuteSequence $exec -UISequence $uiSeq -LaunchConditions $launch `
+        -Services $services -Shortcuts $shortcuts -Upgrade $upgrade -FileCount $files -RegistryCount $regs -Media $media -Template $template -WordCount $wordCount
+}
+
+function ConvertTo-PKSMsiReport
+{
+    <#
+    .SYNOPSIS
+        Builds the MSI inspector report from raw table rows (separate from COM so it can be tested anywhere).
+    #>
+    [CmdletBinding()]
+    param($Properties = @(), $Features = @(), $CustomActions = @(), $ExecuteSequence = @(), $UISequence = @(), $LaunchConditions = @(),
+        $Services = @(), $Shortcuts = @(), $Upgrade = @(), [int]$FileCount, [int]$RegistryCount, $Media = @(), [System.String]$Template, [int]$WordCount)
+
+    $p = @{}; foreach ($r in $Properties) { $p[$r.Property] = $r.Value }
+    $execNames = @($ExecuteSequence | ForEach-Object Action)
+    $caRows = foreach ($c in $CustomActions)
+    {
+        $risk = Get-PKSCustomActionRisk -Type ([int]$c.Type)
+        $inExec = $execNames -contains $c.Action
+        $uiOnly = -not $inExec -and (@($UISequence | ForEach-Object Action) -contains $c.Action)
+        $cond = ($ExecuteSequence + $UISequence | Where-Object Action -EQ $c.Action | Select-Object -First 1).Condition
+        $note = $risk.Note
+        if ($uiOnly) { $note = ('Runs only in the UI sequence: skipped with /qn - if it sets a property (' + $c.Source + '), pass that property yourself. ' + $note).Trim() }
+        [pscustomobject]@{ Action = $c.Action; Type = [int]$c.Type; Kind = $risk.Kind; Risk = $(if ($uiOnly -and $risk.Risk -eq 'Low') { 'Medium' } else { $risk.Risk }); UIOnly = $uiOnly; Condition = $cond; Source = $c.Source; Target = $c.Target; Note = $note }
+    }
+    $caRows = @($caRows | Sort-Object @{ Expression = { @{ High = 0; Medium = 1; Low = 2 }[$_.Risk] } }, Action)
+    # Public properties (UPPERCASE) are the ones you can set on the command line or in a transform.
+    $public = @($Properties | Where-Object { $_.Property -cmatch '^[A-Z][A-Z0-9_\.]*$' -and $_.Property -notin 'ProductCode', 'UpgradeCode' } | Sort-Object Property)
+    $interesting = @($public | Where-Object { $_.Property -match 'LICEN|SERIAL|KEY|SERVER|URL|HOST|PORT|UPDATE|AUTO|DESKTOP|SHORTCUT|INSTALLDIR|INSTALLFOLDER|INSTALLLOCATION|APPDIR|TARGETDIR|EULA|ACCEPT|TELEMETRY|LAUNCH|START|LANG' })
+    $platform = if ($Template -match '^(x64|Intel64|Arm64|Intel|Arm)') { $Matches[1] } else { $Template }
+    $warnings = New-Object System.Collections.Generic.List[string]
+    if ($p['ALLUSERS'] -ne '1' -and $p['ALLUSERS'] -ne '2') { $warnings.Add("ALLUSERS is '$($p['ALLUSERS'])': pass ALLUSERS=1 for a machine-wide install.") }
+    if ($p['MSIINSTALLPERUSER'] -eq '1') { $warnings.Add('MSIINSTALLPERUSER=1: per-user by default - pass ALLUSERS=1 MSIINSTALLPERUSER="" for machine-wide.') }
+    if (@($caRows | Where-Object Risk -EQ 'High').Count) { $warnings.Add("$(@($caRows | Where-Object Risk -EQ 'High').Count) high-risk custom action(s) - see the list.") }
+    if (@($caRows | Where-Object UIOnly).Count) { $warnings.Add('Some custom actions only run in the UI: a /qn install skips them (classic cause of "works by double-click, fails silently").') }
+    if ($LaunchConditions) { $warnings.Add("Launch conditions (install refuses to start if false): " + (($LaunchConditions | ForEach-Object { "[$($_.Condition)] $($_.Description)" }) -join '; ')) }
+    if (($WordCount -band 2) -eq 0 -and -not ($Media | Where-Object { $_.Cabinet -like '#*' }) -and ($Media | Where-Object Cabinet)) { $warnings.Add('External .cab files: keep them next to the MSI in Files.') }
+    [pscustomobject]@{
+        ProductName      = $p['ProductName']; ProductVersion = $p['ProductVersion']; Manufacturer = $p['Manufacturer']
+        ProductCode      = $p['ProductCode']; UpgradeCode = $p['UpgradeCode']; Platform = $platform; AllUsers = $p['ALLUSERS']
+        Features         = @($Features | Sort-Object Feature); CustomActions = $caRows; PublicProperties = $public; InterestingProperties = $interesting
+        LaunchConditions = @($LaunchConditions); Services = @($Services); Shortcuts = @($Shortcuts); Upgrade = @($Upgrade)
+        FileCount        = $FileCount; RegistryCount = $RegistryCount; Warnings = @($warnings)
+        AddLocalHint     = $(if ($Features) { 'ADDLOCAL=' + ((@($Features | Where-Object { [int]$_.Level -gt 0 -and [int]$_.Level -le 3 } | ForEach-Object Feature)) -join ',') } else { '' })
+    }
+}
+
+function ConvertFrom-PKSPropertyLines
+{
+    <#
+    .SYNOPSIS
+        Parses "PROPERTY=Value" lines (comments with #, blank lines ignored) into an ordered dictionary.
+    #>
+    [CmdletBinding()]
+    param([System.String]$Text)
+    $h = [ordered]@{}
+    foreach ($line in ($Text -split "`r?`n"))
+    {
+        $l = $line.Trim()
+        if (-not $l -or $l.StartsWith('#')) { continue }
+        if ($l -notmatch '^([A-Za-z_][A-Za-z0-9_\.]*)\s*=\s*(.*)$') { throw "Not PROPERTY=Value: '$l'" }
+        $name = $Matches[1]; $v = $Matches[2].Trim()
+        if ($v -match '^"(.*)"$') { $v = $Matches[1] }
+        if ($v.Contains("'")) { throw "Single quotes are not allowed in MSI values: $name" }
+        $h[$name] = $v
+    }
+    return $h
+}
+
+function New-PKSMsiTransform
+{
+    <#
+    .SYNOPSIS
+        Creates a transform (.mst) that sets MSI properties (Windows only). The original MSI is never modified.
+    .EXAMPLE
+        New-PKSMsiTransform -MsiPath .\app.msi -Properties @{ ALLUSERS = '1'; AUTOUPDATE = '0' }
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)][System.String]$MsiPath,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Properties,
+        [System.String]$OutputPath
+    )
+
+    $msi = (Resolve-Path -LiteralPath $MsiPath).ProviderPath
+    if (-not $OutputPath) { $OutputPath = [System.IO.Path]::ChangeExtension($msi, '.mst') }
+    if (-not $PSCmdlet.ShouldProcess($OutputPath, 'Create transform')) { return }
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ("pks-mst-{0}.msi" -f [guid]::NewGuid().ToString('N'))
+    Copy-Item -LiteralPath $msi -Destination $work -Force
+    (Get-Item -LiteralPath $work).IsReadOnly = $false
+    $call = { param($o, $n, $a) $o.GetType().InvokeMember($n, 'InvokeMethod', $null, $o, $a) }
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    try
+    {
+        $orig = & $call $installer 'OpenDatabase' @($msi, 0)
+        $copy = & $call $installer 'OpenDatabase' @($work, 1)
+        $existing = @(Invoke-PKSMsiQuery $copy 'SELECT `Property` FROM `Property`' 'Property' | ForEach-Object Property)
+        foreach ($k in $Properties.Keys)
+        {
+            $v = [System.String]$Properties[$k]
+            $sql = if ($existing -ccontains $k) { "UPDATE ``Property`` SET ``Value`` = '$v' WHERE ``Property`` = '$k'" } else { "INSERT INTO ``Property`` (``Property``, ``Value``) VALUES ('$k', '$v')" }
+            $view = & $call $copy 'OpenView' @($sql)
+            [void](& $call $view 'Execute' $null); [void](& $call $view 'Close' $null)
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($view)
+        }
+        [void](& $call $copy 'Commit' $null)
+        if (Test-Path -LiteralPath $OutputPath) { Remove-Item -LiteralPath $OutputPath -Force }
+        [void](& $call $copy 'GenerateTransform' @($orig, $OutputPath))
+        [void](& $call $copy 'CreateTransformSummaryInfo' @($orig, $OutputPath, 0, 0))
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($copy)
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($orig)
+    }
+    finally
+    {
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
+        [System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers()
+        Remove-Item -LiteralPath $work -Force -ErrorAction SilentlyContinue
+    }
+    return $OutputPath
+}
+
+function Get-PKSRecordArguments
+{
+    <#
+    .SYNOPSIS
+        How to record an answer file for a technology (inside the sandbox) and how to replay it with PSADT.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][System.String]$Type, [System.String]$FileName = 'setup.exe')
+    $dir = 'C:\Cap\Results\Payload'
+    switch ($Type)
+    {
+        'InstallShield' { [pscustomobject]@{ Arguments = "/r /f1`"$dir\setup.iss`""; AnswerFile = 'setup.iss'; Replay = "Start-ADTProcess -FilePath '$FileName' -ArgumentList `"/s /f1```"`$(`$adtSession.DirFiles)\setup.iss```" /f2```"`$(`$adtSession.DirFiles)\setup.log```"`"" } }
+        'InnoSetup' { [pscustomobject]@{ Arguments = "/SAVEINF=`"$dir\setup.inf`""; AnswerFile = 'setup.inf'; Replay = "Start-ADTProcess -FilePath '$FileName' -ArgumentList `"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOADINF=```"`$(`$adtSession.DirFiles)\setup.inf```"`"" } }
+        'InstallAnywhere' { [pscustomobject]@{ Arguments = "-r `"$dir\installer.properties`""; AnswerFile = 'installer.properties'; Replay = "Start-ADTProcess -FilePath '$FileName' -ArgumentList `"-i silent -f ```"`$(`$adtSession.DirFiles)\installer.properties```"`"" } }
+        default { $null }
+    }
 }
 #endregion
 
@@ -2218,4 +2670,4 @@ function Invoke-PKSAIAssist
 
 Export-ModuleMember -Function Get-PKSSwitchProfile, Get-PKSInstallerInfo, Get-PKSMsiProperty, New-PKSPsadtInstallLine, New-PKSPsadtUninstallLine,
 ConvertFrom-PKSYaml, Get-PKSWingetManifestUrl, Get-PKSWingetLatestVersion, Select-PKSLatestVersion, Get-PKSWingetManifest, Find-PKSWingetPackage, ConvertFrom-PKSWingetTable,
-Get-PKSPackagingAdvice, Get-PKSUninstallArguments, New-PKSPackageSpec, Get-PKSPackageInfo, Get-PKSPackageCommands, Test-PKSPackage, New-PKSReviewSheet, Test-PKSSandboxAvailable, Get-PKSSandboxRunnerScript, New-PKSSandboxTest, Read-PKSSandboxResult, Get-PKSPackageInventory, Get-PKSUpdateStatus, Set-PKSPackageWinGetId, Find-PKSEmbeddedPayload, Get-PKSSwitchHints, Get-PKSExtractionMethods, Get-PKSReverseReport, Get-PKSCaptureRunnerScript, New-PKSCaptureSession, ConvertFrom-PKSCapture, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist
+Get-PKSPackagingAdvice, Get-PKSUninstallArguments, New-PKSPackageSpec, Get-PKSPackageInfo, Get-PKSPackageCommands, Test-PKSPackage, New-PKSReviewSheet, Test-PKSSandboxAvailable, Get-PKSSandboxRunnerScript, New-PKSSandboxTest, Read-PKSSandboxResult, Get-PKSPackageInventory, Get-PKSUpdateStatus, Set-PKSPackageWinGetId, Find-PKSEmbeddedPayload, Get-PKSSwitchHints, Get-PKSExtractionMethods, Get-PKSReverseReport, Get-PKSCaptureRunnerScript, New-PKSCaptureSession, ConvertFrom-PKSCapture, Get-PKSFileIdentity, Get-PKSCustomActionRisk, Get-PKSMsiDetails, ConvertTo-PKSMsiReport, ConvertFrom-PKSPropertyLines, New-PKSMsiTransform, Get-PKSRecordArguments, Compare-PKSVersion, ConvertFrom-PKSChocolateyFeed, Get-PKSChocolateyPackage, Get-PKSGitHubRepoFromUrl, ConvertFrom-PKSGitHubRelease, Get-PKSGitHubLatestRelease, Get-PKSEvergreenLatest, Invoke-PKSAppResearch, Read-PKSCMTraceLog, Get-PKSExitCodeInfo, Get-PKSScriptLibrary, Get-PKSSettingsPath, Get-PKSSettings, Save-PKSSettings, New-PKSAIPrompt, Invoke-PKSAIAssist

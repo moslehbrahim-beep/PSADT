@@ -454,6 +454,7 @@
                                 <TextBox x:Name="TxtReFile" Style="{StaticResource Input}" ToolTip="Drop the setup file on this card"/>
                             </DockPanel>
                             <TextBlock x:Name="ReSummary" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,10,0,0" Text="Drop a setup.exe on this card or browse to it."/>
+                            <TextBlock x:Name="ReIdentity" TextWrapping="Wrap" Foreground="#4B5563" Margin="0,6,0,0" FontFamily="Cascadia Mono, Consolas" FontSize="12"/>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource Card}">
@@ -504,10 +505,13 @@
                                 <TextBlock Text="Timeout per switch (s)" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                 <TextBox x:Name="TxtReTimeout" Style="{StaticResource Input}" Width="60" Text="120"/>
                                 <CheckBox x:Name="ChkReNoNet" Content="No network in the sandbox" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                                <CheckBox x:Name="ChkReUninstall" Content="Also find a silent uninstall" IsChecked="True" VerticalAlignment="Center" Margin="16,0,0,0"/>
                             </WrapPanel>
                             <WrapPanel Margin="0,10,0,0">
                                 <Button x:Name="BtnReCapture" Style="{StaticResource Primary}" Content="Watch a manual install"/>
                                 <Button x:Name="BtnReProbe" Style="{StaticResource Primary}" Content="Probe silent switches"/>
+                                <Button x:Name="BtnReHelp" Style="{StaticResource Secondary}" Content="Capture help screens" ToolTip="Runs /? /help -h --help in the sandbox and reads the text of the dialog or console"/>
+                                <Button x:Name="BtnReRecord" Style="{StaticResource Secondary}" Content="Record answer file" IsEnabled="False" ToolTip="InstallShield (.iss), Inno Setup (.inf), InstallAnywhere (.properties): click through once, replay silently"/>
                             </WrapPanel>
                             <TextBlock x:Name="ReStatus" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,8,0,0" Text="Not started."/>
                             <DataGrid x:Name="GridReFindings" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="320" SelectionMode="Single">
@@ -522,6 +526,57 @@
                                 <Button x:Name="BtnReCopyCode" Style="{StaticResource Primary}" Content="Copy code"/>
                                 <Button x:Name="BtnReOpenPayload" Style="{StaticResource Secondary}" Content="Open captured files" IsEnabled="False"/>
                             </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="MSI inspector &amp; transform"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="#6B7280" Margin="0,0,0,8" Text="For an MSI you found inside, captured, or got from the vendor: custom actions that break silent/SYSTEM installs, actions skipped by /qn, launch conditions, features, the properties you can set - then build a transform (.mst) with your settings. The MSI itself is never changed."/>
+                            <DockPanel>
+                                <Button x:Name="BtnReMsiInspect" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Inspect MSI" Margin="8,0,0,0"/>
+                                <Button x:Name="BtnReMsiBrowse" DockPanel.Dock="Right" Style="{StaticResource Secondary}" Content="Browse..." Margin="8,0,0,0"/>
+                                <TextBox x:Name="TxtReMsi" Style="{StaticResource Input}"/>
+                            </DockPanel>
+                            <TextBlock x:Name="MsiSummary" TextWrapping="Wrap" Margin="0,10,0,0"/>
+                            <TextBlock Style="{StaticResource H2}" Text="Custom actions" Margin="0,12,0,8"/>
+                            <DataGrid x:Name="GridMsiCa" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="260" SelectionMode="Single">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Risk" Binding="{Binding Risk}" Width="70"/>
+                                    <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="170"/>
+                                    <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="150"/>
+                                    <DataGridTextColumn Header="Condition" Binding="{Binding Condition}" Width="140"/>
+                                    <DataGridTextColumn Header="Why it matters" Binding="{Binding Note}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource H2}" Text="Features"/>
+                            <DataGrid x:Name="GridMsiFeatures" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="200" SelectionMode="Single">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Feature" Binding="{Binding Feature}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                    <DataGridTextColumn Header="Title" Binding="{Binding Title}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                    <DataGridTextColumn Header="Level" Binding="{Binding Level}" Width="50"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Style="{StaticResource H2}" Text="Public properties"/>
+                            <DataGrid x:Name="GridMsiProps" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" MaxHeight="200" SelectionMode="Single">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Property" Binding="{Binding Property}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                    <DataGridTextColumn Header="Default value" Binding="{Binding Value}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Style="{StaticResource H2}" Text="Transform: properties to set (PROPERTY=Value, one per line)" Margin="0,12,0,8"/>
+                            <TextBox x:Name="TxtMstProps" Style="{StaticResource Code}" Height="110" AcceptsReturn="True" IsReadOnly="False" CaretBrush="White"/>
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button x:Name="BtnMstCreate" Style="{StaticResource Primary}" Content="Create transform (.mst)"/>
+                                <Button x:Name="BtnMsiCopyCode" Style="{StaticResource Secondary}" Content="Copy PSADT line"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="MstResult" TextWrapping="Wrap" Margin="0,8,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
